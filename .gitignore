@@ -1,0 +1,51 @@
+# Rust / Tauri
+target/
+pc/**/gen/schemas/
+node_modules/
+dist/
+
+# Android / Gradle
+.gradle/
+.kotlin/
+build/
+.cxx/
+captures/
+local.properties
+.idea/
+*.iml
+*.apk
+*.aab
+
+# Segredos: certificados, chaves e senhas
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.p12
+*.pfx
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+.env
+.env.*
+
+# Binarios gerados
+*.exe
+*.msi
+*.pdb
+*.obj
+
+# Python (caso o Caminho B seja usado)
+.venv/
+__pycache__/
+
+# Logs, temporarios e arquivos do sistema
+*.log
+*.log.*
+*.tmp
+*.bak
+Thumbs.db
+Desktop.ini
+.DS_Store
