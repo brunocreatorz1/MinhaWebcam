@@ -12,7 +12,7 @@ Todos os números binários usam big-endian (byte mais significativo primeiro).
 | Controle | TCP com TLS 1.3 | 47811 | Pareamento e comandos |
 | Mídia | UDP com AES-256-GCM | informada pelo PC | Vídeo (e áudio no futuro) |
 
-O PC é o servidor. O celular inicia a conexão. O PC só aceita origens das faixas `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` e `169.254.0.0/16`.
+O PC é o servidor. O celular inicia a conexão. O PC só aceita origens das faixas `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` e `169.254.0.0/16`, além do próprio computador (`127.0.0.0/8`).
 
 ## 2. Descoberta
 
