@@ -1,0 +1,204 @@
+\# Protocolo MinhaWebcam
+
+
+
+Versão 1, \*\*rascunho\*\*. Pode mudar até a primeira versão pública.
+
+
+
+Todos os números binários usam big-endian (byte mais significativo primeiro).
+
+
+
+\## 1. Visão geral
+
+
+
+| Canal | Transporte | Porta padrão | Função |
+
+|---|---|---|---|
+
+| Descoberta | mDNS e broadcast UDP | 5353 e 47810 | Encontrar o PC |
+
+| Controle | TCP com TLS 1.3 | 47811 | Pareamento e comandos |
+
+| Mídia | UDP com AES-256-GCM | informada pelo PC | Vídeo (e áudio no futuro) |
+
+
+
+O PC é o servidor. O celular inicia a conexão. O PC só aceita origens das faixas `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` e `169.254.0.0/16`.
+
+
+
+\## 2. Descoberta
+
+
+
+\- mDNS: serviço `\_minhawebcam.\_tcp.local.`
+
+\- Broadcast: o celular envia o texto `MINHAWEBCAM\_DISCOVER 1` para a porta 47810. O PC responde com JSON de até 512 bytes:
+
+
+
+```json
+
+{"v": 1, "name": "nome-do-pc", "port": 47811}
+
+```
+
+
+
+A descoberta não é confiável por si só. A identidade do PC é verificada no pareamento.
+
+
+
+\## 3. Canal de controle
+
+
+
+Cada mensagem é um tamanho de 4 bytes seguido de um JSON em UTF-8. O tamanho máximo é 65536 bytes. Mensagem maior, malformada ou fora de ordem encerra a conexão. Antes da autenticação, só `hello` e `pair` são aceitas.
+
+
+
+| Mensagem | Sentido | Função |
+
+|---|---|---|
+
+| `hello` | ambos | Versão do protocolo |
+
+| `pair` | ambos | Primeiro pareamento |
+
+| `auth` | celular → PC | Reconexão de aparelho já pareado |
+
+| `capabilities` | celular → PC | Câmeras, resoluções e codecs |
+
+| `start\_stream` | PC → celular | Codec, resolução, FPS, bitrate, porta UDP, sessão e chave |
+
+| `stop\_stream` | ambos | Parar o envio |
+
+| `set\_config` | ambos | Câmera, resolução, rotação e espelho |
+
+| `request\_keyframe` | PC → celular | Pedir um quadro completo |
+
+| `stats` | PC → celular | Perdas e atraso, para ajustar o bitrate |
+
+| `ping` / `pong` | ambos | Sinal de vida |
+
+| `error` | ambos | Código e descrição do erro |
+
+
+
+`ping` é enviado a cada 1 s. Após 3 s sem resposta, a conexão é encerrada e o PC volta a aguardar.
+
+
+
+\## 4. Pareamento
+
+
+
+\### QR Code (recomendado)
+
+
+
+```
+
+minhawebcam://pair?v=1\&host=<ip>\&port=<porta>\&fp=<sha256-do-certificado>\&token=<token>
+
+```
+
+
+
+O celular só continua se o certificado do servidor tiver a impressão digital `fp`. O `token` é aleatório, de uso único e expira.
+
+
+
+\### PIN de 6 dígitos
+
+
+
+O PIN nunca é enviado. Usa-se uma troca do tipo PAKE (os dois lados provam que conhecem o PIN sem revelá-lo), vinculada à impressão digital do certificado. A biblioteca será definida na implementação.
+
+
+
+Após 5 erros, o pareamento é bloqueado por 60 s e um novo PIN é gerado. O limite vale para o PC inteiro, não apenas por IP.
+
+
+
+\### Depois de parear
+
+
+
+O PC entrega uma credencial aleatória própria daquele aparelho. O celular a guarda protegida pelo Android Keystore, junto com a impressão digital do certificado. O usuário pode revogar aparelhos no PC.
+
+
+
+\## 5. Canal de mídia
+
+
+
+Cada datagrama tem no máximo 1200 bytes: cabeçalho, dados cifrados e etiqueta de autenticação de 16 bytes.
+
+
+
+| Posição | Bytes | Campo |
+
+|---|---|---|
+
+| 0 | 1 | versão (1) |
+
+| 1 | 1 | tipo: 1 = vídeo, 2 = áudio |
+
+| 2 | 1 | flags: bit 0 = keyframe |
+
+| 3 | 1 | reservado (0) |
+
+| 4 | 4 | sessão |
+
+| 8 | 8 | sequência do pacote |
+
+| 16 | 8 | timestamp em microssegundos |
+
+| 24 | 4 | número do quadro |
+
+| 28 | 2 | índice do fragmento |
+
+| 30 | 2 | total de fragmentos (1 a 2048) |
+
+| 32 | 2 | tamanho dos dados |
+
+| 34 | 2 | reservado (0) |
+
+
+
+\- Chave: 32 bytes aleatórios, nova a cada `start\_stream`.
+
+\- Nonce: 4 bytes zero seguidos da sequência. A sequência nunca se repete com a mesma chave.
+
+\- O cabeçalho é autenticado junto com os dados (AAD).
+
+\- Pacotes inválidos, repetidos ou de outra sessão são descartados em silêncio.
+
+
+
+\## 6. Quadros atrasados e perdidos
+
+
+
+\- O receptor não cria fila de quadros comprimidos antigos.
+
+\- Quadro incompleto é abandonado quando já passou do prazo.
+
+\- Como os quadros dependem dos anteriores, após uma perda o PC mantém a última imagem boa e envia `request\_keyframe`.
+
+\- Cada keyframe leva junto a configuração do codec (SPS, PPS e VPS, quando houver).
+
+
+
+\## 7. Futuro
+
+
+
+\- Áudio em Opus, usando o tipo 2
+
+\- Modo USB: com USB Tethering o protocolo funciona sem mudanças. O ADB forward só transporta TCP e exigirá um modo próprio.
+
