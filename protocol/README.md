@@ -27,7 +27,9 @@ A descoberta não é confiável por si só. A identidade do PC é verificada no 
 
 ## 3. Canal de controle
 
-Cada mensagem é um tamanho de 4 bytes seguido de um JSON em UTF-8. O tamanho máximo é 65536 bytes. Mensagem maior, malformada ou fora de ordem encerra a conexão. Antes da autenticação, só `hello` e `pair` são aceitas.
+Cada mensagem é um tamanho de 4 bytes seguido de um JSON em UTF-8. O tamanho máximo é 65536 bytes. Mensagem maior, malformada ou fora de ordem encerra a conexão. A primeira mensagem é sempre `hello`. Antes da autenticação, só `hello`, `pair` e `ping` são aceitas, e a conexão sem autenticação dura no máximo 10 s.
+
+Cada mensagem tem o campo `type` com o nome. Exemplos: `{"type": "hello", "v": 1}`, `{"type": "ping"}`, `{"type": "pong"}` e `{"type": "error", "code": "protocolo"}`.
 
 | Mensagem | Sentido | Função |
 |---|---|---|

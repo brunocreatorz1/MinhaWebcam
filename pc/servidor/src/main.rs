@@ -1,9 +1,16 @@
-//! Servidor do MinhaWebcam. Por enquanto apenas se deixa encontrar na rede.
+//! Servidor do MinhaWebcam: deixa-se encontrar na rede e aceita conexoes seguras.
 //!
-//! `servidor`            espera perguntas
+//! `servidor`            espera o celular
 //! `servidor --procurar` procura servidores, como o celular fara
+//! `servidor --testar`   conecta ao servidor deste PC e confere a seguranca
 
+mod cliente;
+mod controle;
 mod descoberta;
+mod identidade;
+mod porta;
+#[cfg(test)]
+mod testes_de_conexao;
 
 use std::collections::BTreeSet;
 use std::io;
@@ -11,7 +18,8 @@ use std::net::UdpSocket;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use descoberta::{PERGUNTA, PORTA_DESCOBERTA};
+use descoberta::{PERGUNTA, PORTA_CONTROLE, PORTA_DESCOBERTA};
+use serde_json::json;
 
 fn procurar() -> io::Result<()> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
@@ -44,25 +52,65 @@ fn procurar() -> io::Result<()> {
 }
 
 fn esperar() -> io::Result<()> {
-    let socket = UdpSocket::bind(("0.0.0.0", PORTA_DESCOBERTA))?;
+    let identidade = identidade::carregar_ou_criar(&identidade::pasta_padrao()?)?;
+    let configuracao = controle::configurar(&identidade)?;
+    let controle = porta::tcp(PORTA_CONTROLE)?;
+    let descoberta = porta::udp(PORTA_DESCOBERTA)?;
     let nome = std::env::var("COMPUTERNAME").unwrap_or_default();
-    println!("Aguardando perguntas na porta UDP {PORTA_DESCOBERTA}. Ctrl+C encerra.");
-    descoberta::servir(&socket, &nome)
+
+    println!(
+        "Impressao digital deste PC: {}",
+        identidade::impressao_digital(&identidade.certificado)
+    );
+    println!("Aguardando conexao (TCP {PORTA_CONTROLE}, UDP {PORTA_DESCOBERTA}). Ctrl+C encerra.");
+
+    std::thread::spawn(move || descoberta::servir(&descoberta, &nome));
+    controle::servir(&controle, configuracao);
+    Ok(())
+}
+
+fn testar() -> io::Result<()> {
+    let identidade = identidade::carregar_ou_criar(&identidade::pasta_padrao()?)?;
+    let impressao = identidade::impressao_digital(&identidade.certificado);
+    let endereco = ([127, 0, 0, 1], PORTA_CONTROLE).into();
+
+    let mut canal = cliente::conectar(endereco, &impressao)?;
+    controle::enviar(&mut canal, &json!({"type": "hello", "v": 1}))?;
+    controle::receber(&mut canal)?;
+    let inicio = Instant::now();
+    controle::enviar(&mut canal, &json!({"type": "ping"}))?;
+    let resposta = controle::receber(&mut canal)?;
+    if resposta["type"] != "pong" {
+        return Err(io::Error::other("resposta inesperada ao ping"));
+    }
+    println!(
+        "OK: conexao {:?} e PING/PONG em {:.1} ms.",
+        canal.conn.protocol_version(),
+        inicio.elapsed().as_secs_f64() * 1000.0
+    );
+
+    let mut falso = cliente::conectar(endereco, &"0".repeat(64))?;
+    if controle::enviar(&mut falso, &json!({"type": "hello", "v": 1})).is_ok() {
+        return Err(io::Error::other("certificado falso foi aceito"));
+    }
+    println!("OK: certificado desconhecido foi recusado.");
+    Ok(())
 }
 
 fn main() -> ExitCode {
     let resultado = match std::env::args().nth(1).as_deref() {
         None => esperar(),
         Some("--procurar") => procurar(),
+        Some("--testar") => testar(),
         Some(_) => {
-            println!("Uso: servidor [--procurar]");
+            println!("Uso: servidor [--procurar | --testar]");
             return ExitCode::FAILURE;
         }
     };
     match resultado {
         Ok(()) => ExitCode::SUCCESS,
         Err(erro) => {
-            println!("Erro de rede: {erro}");
+            println!("Erro: {erro}");
             ExitCode::FAILURE
         }
     }
