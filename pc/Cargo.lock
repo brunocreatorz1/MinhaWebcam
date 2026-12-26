@@ -41,7 +41,21 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "vcam-check"
 version = "0.1.0"
 dependencies = [
+ "vcam-id",
  "windows",
+]
+
+[[package]]
+name = "vcam-id"
+version = "0.1.0"
+
+[[package]]
+name = "vcam-source"
+version = "0.1.0"
+dependencies = [
+ "vcam-id",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

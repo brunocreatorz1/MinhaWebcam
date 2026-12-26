@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["vcam-check"]
+members = ["vcam-check", "vcam-id", "vcam-source"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,8 @@ rust-version = "1.101"
 
 [workspace.dependencies]
 windows = "0.101"
+windows-core = "0.101"
+vcam-id = { path = "vcam-id" }
 
 # Remove os caminhos do seu computador de dentro do executavel final.
 [profile.release]

@@ -1,0 +1,3 @@
+# Embute a biblioteca C++ do Windows no programa, para rodar em PC "limpo".
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

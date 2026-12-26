@@ -6,4 +6,5 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-windows = { workspace = true, features = ["Win32_Media_MediaFoundation"] }
+vcam-id.workspace = true
+windows = { workspace = true, features = ["Win32_Media_MediaFoundation", "Win32_System_Com"] }
