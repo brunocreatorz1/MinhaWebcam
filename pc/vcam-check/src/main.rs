@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use windows::Win32::Media::MediaFoundation::{
-    MF_VERSION, MFSTARTUP_FULL, MFIsVirtualCameraTypeSupported, MFShutdown, MFStartup,
+    MF_VERSION, MFIsVirtualCameraTypeSupported, MFSTARTUP_FULL, MFShutdown, MFStartup,
     MFVirtualCameraType_SoftwareCameraSource,
 };
 use windows::Win32::System::Com::{

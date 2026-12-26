@@ -14,6 +14,9 @@ function Invoke-Regsvr([string]$argumentos) {
     if ($p.ExitCode -ne 0) { throw "regsvr32 falhou (codigo $($p.ExitCode))" }
 }
 
+# O servico de cameras do Windows segura a DLL aberta. Ele volta sozinho quando precisar.
+Stop-Service -Name FrameServerMonitor, FrameServer -Force -ErrorAction SilentlyContinue
+
 if ($Remover) {
     if (Test-Path $destino) {
         Invoke-Regsvr "/s /u `"$destino`""

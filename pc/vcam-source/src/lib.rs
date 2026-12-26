@@ -1,10 +1,15 @@
-//! Componente da camera virtual (base).
-//! Por enquanto o Windows so consegue instalar, carregar e remover esta DLL.
+//! Componente da camera virtual: a DLL que o Windows carrega.
+//! Aqui ficam a instalacao e a "fabrica"; a camera esta nos outros arquivos.
+
+mod ativador;
+mod fluxo;
+mod fonte;
+mod quadro;
 
 use std::ffi::c_void;
 
 use windows::Win32::Foundation::{
-    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOTIMPL, E_POINTER, HMODULE, S_FALSE, S_OK,
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, HMODULE, S_FALSE, S_OK,
 };
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows::Win32::System::LibraryLoader::{
@@ -15,7 +20,9 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
 };
-use windows::core::{BOOL, Error, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement};
+use windows::core::{
+    BOOL, Error, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement,
+};
 
 /// "Fabrica" que o Windows usa para pedir um objeto do nosso componente.
 #[implement(IClassFactory)]
@@ -25,10 +32,10 @@ impl IClassFactory_Impl for Fabrica_Impl {
     fn CreateInstance(
         &self,
         externo: Ref<IUnknown>,
-        _iid: *const GUID,
+        iid: *const GUID,
         saida: *mut *mut c_void,
     ) -> Result<()> {
-        if saida.is_null() {
+        if iid.is_null() || saida.is_null() {
             return Err(Error::from(E_POINTER));
         }
         // SAFETY: o ponteiro foi conferido acima.
@@ -36,8 +43,9 @@ impl IClassFactory_Impl for Fabrica_Impl {
         if !externo.is_null() {
             return Err(Error::from(CLASS_E_NOAGGREGATION));
         }
-        // A camera em si entra aqui no proximo passo.
-        Err(Error::from(E_NOTIMPL))
+        let ativador = ativador::criar()?;
+        // SAFETY: os ponteiros foram conferidos acima.
+        unsafe { ativador.query(iid, saida).ok() }
     }
 
     fn LockServer(&self, _travar: BOOL) -> Result<()> {
@@ -91,8 +99,7 @@ fn caminho_desta_dll() -> Result<Vec<u16>> {
     // SAFETY: o endereco pertence a esta DLL e o destino e valido.
     unsafe {
         GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             PCWSTR(endereco),
             &mut modulo,
         )?;
@@ -163,7 +170,6 @@ pub extern "system" fn DllRegisterServer() -> HRESULT {
 pub extern "system" fn DllUnregisterServer() -> HRESULT {
     let chave = chave_do_componente();
     // SAFETY: o texto termina em zero.
-    let resultado =
-        unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(chave.as_ptr())).ok() };
+    let resultado = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(chave.as_ptr())).ok() };
     como_hresult(resultado)
 }

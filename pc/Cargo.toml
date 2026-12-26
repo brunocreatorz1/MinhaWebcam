@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["vcam-check", "vcam-id", "vcam-source"]
+members = ["camera-teste", "vcam-check", "vcam-id", "vcam-source"]
 
 [workspace.package]
 version = "0.1.0"

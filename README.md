@@ -53,7 +53,7 @@ flowchart LR
 
 - [x] Fase 0: preparação do ambiente
 - [x] Fase 1: estrutura e especificação
-- [ ] Fase 2: câmera virtual no Windows
+- [x] Fase 2: câmera virtual no Windows
 - [ ] Fase 3: rede segura e descoberta automática
 - [ ] Fase 4: app Android
 - [ ] Fase 5: app desktop e integração
