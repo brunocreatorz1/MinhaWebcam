@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["vcam-check"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.101"
+
+[workspace.dependencies]
+windows = "0.101"
+
+# Remove os caminhos do seu computador de dentro do executavel final.
+[profile.release]
+trim-paths = "object"
