@@ -1,0 +1,32 @@
+name: verificacao
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  repositorio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Arquivos obrigatorios
+        run: |
+          for f in README.md LICENSE SECURITY.md protocol/README.md .gitignore; do
+            test -s "$f" || { echo "Faltando ou vazio: $f"; exit 1; }
+          done
+
+      - name: Arquivos proibidos
+        run: |
+          proibidos=$(git ls-files | grep -Ei '(\.(pem|key|p12|pfx|jks|keystore)|(^|/)(local|keystore|signing)\.properties|(^|/)\.env(\..*)?)$' || true)
+          if [ -n "$proibidos" ]; then
+            echo "Arquivos que nao podem ser publicados:"
+            echo "$proibidos"
+            exit 1
+          fi
