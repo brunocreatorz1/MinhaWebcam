@@ -2,6 +2,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -11,6 +12,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Value, json};
 
+use crate::aparelhos::Aparelhos;
 use crate::descoberta::origem_permitida;
 use crate::identidade::{Identidade, impressao_digital};
 
@@ -20,7 +22,7 @@ const SILENCIO_MAXIMO: Duration = Duration::from_secs(3);
 /// Quem ainda nao se autenticou nao pode ocupar o servidor alem deste prazo.
 const PRAZO_SEM_AUTENTICACAO: Duration = Duration::from_secs(10);
 const CONEXOES_MAXIMAS: usize = 8;
-/// Depois de pareado, so o limite de silencio continua valendo.
+/// Depois de autenticado, so o limite de silencio continua valendo.
 const SEM_PRAZO: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 type Canal = StreamOwned<ServerConnection, ComPrazo>;
@@ -30,14 +32,16 @@ pub struct Contexto {
     pub configuracao: Arc<ServerConfig>,
     pub impressao: String,
     pub porteiro: Mutex<Porteiro>,
+    pub aparelhos: Aparelhos,
 }
 
 impl Contexto {
-    pub fn novo(identidade: &Identidade) -> io::Result<Arc<Self>> {
+    pub fn novo(identidade: &Identidade, pasta: &Path) -> io::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             configuracao: configurar(identidade)?,
             impressao: impressao_digital(&identidade.certificado),
             porteiro: Mutex::new(Porteiro::novo()),
+            aparelhos: Aparelhos::em(pasta),
         }))
     }
 
@@ -169,10 +173,30 @@ fn parear(canal: &mut Canal, contexto: &Contexto, pedido: &Value) -> io::Result<
     }
 
     contexto.porteiro().sucesso();
-    let prova = para_hex(&chave.prova(Lado::Pc));
-    enviar(canal, &json!({"type": "pair", "proof": prova}))?;
+    let nome = confirmacao["name"].as_str().unwrap_or_default();
+    let credencial = contexto.aparelhos.registrar(nome).inspect_err(|erro| {
+        println!("Nao consegui salvar o aparelho: {erro}");
+    })?;
+    enviar(
+        canal,
+        &json!({
+            "type": "pair",
+            "proof": para_hex(&chave.prova(Lado::Pc)),
+            "device": credencial.aparelho,
+            "token": para_hex(&credencial.senha),
+        }),
+    )?;
     println!("Aparelho pareado. Novo PIN: {}", contexto.porteiro().pin());
     Ok(true)
+}
+
+/// Reconexao de um aparelho ja pareado.
+fn autenticar(contexto: &Contexto, pedido: &Value) -> io::Result<bool> {
+    let (Some(aparelho), Some(senha)) = (pedido["device"].as_str(), campo_hex(pedido, "token"))
+    else {
+        return Ok(false);
+    };
+    contexto.aparelhos.confere(aparelho, &senha)
 }
 
 /// Conversa com um aparelho. Qualquer coisa fora do protocolo encerra.
@@ -184,7 +208,7 @@ fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
     };
     let mut canal = StreamOwned::new(conexao, tcp);
     let mut apresentado = false;
-    let mut pareado = false;
+    let mut autenticado = false;
 
     loop {
         let mensagem = receber(&mut canal)?;
@@ -194,7 +218,7 @@ fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
                 json!({"type": "hello", "v": 1})
             }
             Some("ping") if apresentado => json!({"type": "pong"}),
-            Some("pair") if apresentado && !pareado => {
+            Some("pair") if apresentado && !autenticado => {
                 let antes = contexto.porteiro().pin().to_string();
                 let resultado = parear(&mut canal, contexto, &mensagem);
                 // O PIN mudar sem pareamento significa bloqueio, mesmo que o
@@ -206,9 +230,18 @@ fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
                 if !resultado? {
                     return Ok(());
                 }
-                pareado = true;
+                autenticado = true;
                 canal.sock.fim = Instant::now() + SEM_PRAZO;
                 continue;
+            }
+            Some("auth") if apresentado && !autenticado => {
+                if !autenticar(contexto, &mensagem)? {
+                    println!("Aparelho nao reconhecido.");
+                    return recusar(&mut canal, json!({"type": "error", "code": "auth"}));
+                }
+                autenticado = true;
+                canal.sock.fim = Instant::now() + SEM_PRAZO;
+                json!({"type": "auth", "ok": true})
             }
             _ => return recusar(&mut canal, json!({"type": "error", "code": "protocolo"})),
         };

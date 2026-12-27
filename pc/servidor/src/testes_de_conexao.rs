@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::cliente::{Canal, conectar, parear};
+use crate::aparelhos::Credencial;
+use crate::cliente::{Canal, autenticar, conectar, parear};
 use crate::controle::{self, Contexto, enviar, receber};
 use crate::identidade;
 
@@ -20,7 +21,7 @@ fn pasta_temporaria(nome: &str) -> PathBuf {
 fn ligar_servidor(nome: &str) -> (SocketAddr, String, Arc<Contexto>) {
     let pasta = pasta_temporaria(nome);
     let identidade = identidade::carregar_ou_criar(&pasta).unwrap();
-    let contexto = Contexto::novo(&identidade).unwrap();
+    let contexto = Contexto::novo(&identidade, &pasta).unwrap();
     let porta = crate::porta::tcp(0).unwrap();
     let mut endereco = porta.local_addr().unwrap();
     endereco.set_ip([127, 0, 0, 1].into());
@@ -111,7 +112,7 @@ fn pin_certo_pareia_e_muda_o_pin() {
     let (endereco, _, contexto) = ligar_servidor("pin-certo");
     let pin = contexto.porteiro().pin().to_string();
     let mut canal = apresentar(endereco);
-    parear(&mut canal, &pin).unwrap();
+    parear(&mut canal, &pin, "teste").unwrap();
     assert_eq!(pedir(&mut canal, json!({"type": "ping"}))["type"], "pong");
     assert_ne!(contexto.porteiro().pin(), pin);
 }
@@ -121,11 +122,13 @@ fn cinco_erros_bloqueiam_ate_o_pin_certo() {
     let (endereco, _, contexto) = ligar_servidor("bloqueio");
     for _ in 0..5 {
         let pin = contexto.porteiro().pin().to_string();
-        let erro = parear(&mut apresentar(endereco), outro_pin(&pin)).unwrap_err();
+        let erro = parear(&mut apresentar(endereco), outro_pin(&pin), "x")
+            .err()
+            .unwrap();
         assert_eq!(erro.to_string(), "PIN errado");
     }
     let pin = contexto.porteiro().pin().to_string();
-    let erro = parear(&mut apresentar(endereco), &pin).unwrap_err();
+    let erro = parear(&mut apresentar(endereco), &pin, "x").err().unwrap();
     assert!(erro.to_string().starts_with("bloqueado"));
 }
 
@@ -137,4 +140,41 @@ fn mensagem_de_pareamento_invalida_encerra() {
         let resposta = pedir(&mut canal, json!({"type": "pair", "pake": ruim}));
         assert_eq!(resposta["type"], "error");
     }
+}
+
+fn parear_novo(endereco: SocketAddr, contexto: &Contexto) -> Credencial {
+    let pin = contexto.porteiro().pin().to_string();
+    parear(&mut apresentar(endereco), &pin, "Meu\ncelular").unwrap()
+}
+
+#[test]
+fn reconecta_sem_pin_e_revogacao_bloqueia() {
+    let (endereco, impressao, contexto) = ligar_servidor("auth");
+    let credencial = parear_novo(endereco, &contexto);
+
+    let mut canal = conectar(endereco, Some(&impressao)).unwrap();
+    pedir(&mut canal, json!({"type": "hello", "v": 1}));
+    autenticar(&mut canal, &credencial).unwrap();
+    assert_eq!(pedir(&mut canal, json!({"type": "ping"}))["type"], "pong");
+
+    assert_eq!(contexto.aparelhos.revogar("todos").unwrap(), 1);
+    assert!(autenticar(&mut apresentar(endereco), &credencial).is_err());
+}
+
+#[test]
+fn senha_errada_ou_de_outro_aparelho_e_recusada() {
+    let (endereco, _, contexto) = ligar_servidor("auth-ruim");
+    let primeiro = parear_novo(endereco, &contexto);
+    let segundo = parear_novo(endereco, &contexto);
+    let misturada = Credencial {
+        aparelho: primeiro.aparelho.clone(),
+        senha: segundo.senha.clone(),
+    };
+    assert!(autenticar(&mut apresentar(endereco), &misturada).is_err());
+    autenticar(&mut apresentar(endereco), &primeiro).unwrap();
+
+    // Remover um nao afeta o outro.
+    assert_eq!(contexto.aparelhos.revogar(&primeiro.aparelho).unwrap(), 1);
+    assert!(autenticar(&mut apresentar(endereco), &primeiro).is_err());
+    autenticar(&mut apresentar(endereco), &segundo).unwrap();
 }

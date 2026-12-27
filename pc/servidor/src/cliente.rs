@@ -12,6 +12,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 use serde_json::json;
 
+use crate::aparelhos::Credencial;
 use crate::controle::{enviar, receber};
 use crate::identidade::impressao_digital;
 
@@ -98,7 +99,7 @@ pub fn conectar(endereco: SocketAddr, impressao: Option<&str>) -> io::Result<Can
 }
 
 /// Faz o pareamento como o celular fara. Exige que o `hello` ja tenha sido feito.
-pub fn parear(canal: &mut Canal, pin: &str) -> io::Result<()> {
+pub fn parear(canal: &mut Canal, pin: &str, nome: &str) -> io::Result<Credencial> {
     // A impressao digital do certificado que ESTA conexao recebeu.
     let impressao = canal
         .conn
@@ -124,7 +125,10 @@ pub fn parear(canal: &mut Canal, pin: &str) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("resposta invalida do PC"))?;
 
     let prova = para_hex(&chave.prova(Lado::Celular));
-    enviar(canal, &json!({"type": "pair", "proof": prova}))?;
+    enviar(
+        canal,
+        &json!({"type": "pair", "proof": prova, "name": nome}),
+    )?;
     let resposta = receber(canal)?;
     if resposta["code"] == "pin" {
         return Err(io::Error::other("PIN errado"));
@@ -136,6 +140,32 @@ pub fn parear(canal: &mut Canal, pin: &str) -> io::Result<()> {
         .is_some_and(|prova| chave.confere(Lado::Pc, &prova));
     if !pc_confere {
         return Err(io::Error::other("o PC nao provou saber o PIN"));
+    }
+    match (
+        resposta["device"].as_str(),
+        resposta["token"].as_str().and_then(de_hex),
+    ) {
+        (Some(aparelho), Some(senha)) => Ok(Credencial {
+            aparelho: aparelho.to_string(),
+            senha,
+        }),
+        _ => Err(io::Error::other("o PC nao enviou a credencial")),
+    }
+}
+
+/// Entra com a credencial salva, sem PIN. So envie em uma conexao que ja
+/// conferiu a impressao digital do PC.
+pub fn autenticar(canal: &mut Canal, credencial: &Credencial) -> io::Result<()> {
+    enviar(
+        canal,
+        &json!({
+            "type": "auth",
+            "device": credencial.aparelho,
+            "token": para_hex(&credencial.senha),
+        }),
+    )?;
+    if receber(canal)?["type"] != "auth" {
+        return Err(io::Error::other("aparelho nao reconhecido"));
     }
     Ok(())
 }

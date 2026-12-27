@@ -66,7 +66,9 @@ As identidades são `celular:<fp>` e `pc:<fp>`, onde `fp` é a impressão digita
 1. Celular: `{"type": "pair", "pake": "..."}`
 2. PC: `{"type": "pair", "pake": "..."}`
 3. Celular: `{"type": "pair", "proof": "..."}`, com HMAC-SHA256(chave, `minhawebcam celular` + fp)
-4. PC: `{"type": "pair", "proof": "..."}`, com o rótulo `minhawebcam pc`
+4. PC: `{"type": "pair", "proof": "...", "device": "...", "token": "..."}`, com o rótulo `minhawebcam pc`
+
+A mensagem 3 pode levar `name`, o nome do aparelho mostrado no PC.
 
 Erros: `pin` e `bloqueado` (com `seconds`). Cada conexão tem direito a uma tentativa, que conta a partir da mensagem 1.
 
@@ -74,7 +76,11 @@ Após 5 erros, o pareamento é bloqueado por 60 s e um novo PIN é gerado. O lim
 
 ### Depois de parear
 
-O PC entrega uma credencial aleatória própria daquele aparelho. O celular a guarda protegida pelo Android Keystore, junto com a impressão digital do certificado. O usuário pode revogar aparelhos no PC.
+O PC entrega uma credencial aleatória própria daquele aparelho: `device` (16 bytes) e `token` (32 bytes). O celular a guarda protegida pelo Android Keystore, junto com a impressão digital do certificado. O PC guarda somente o SHA-256 do `token`.
+
+Para reconectar, o celular confere a impressão digital do certificado e, depois do `hello`, envia `{"type": "auth", "device": "...", "token": "..."}`. O PC responde `{"type": "auth", "ok": true}`, ou o erro `auth` e encerra.
+
+O usuário pode revogar aparelhos no PC. A revogação vale a partir da próxima conexão do aparelho.
 
 ## 5. Canal de mídia
 

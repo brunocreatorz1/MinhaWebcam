@@ -4,7 +4,11 @@
 //! `servidor --procurar` procura servidores, como o celular fara
 //! `servidor --testar`   conecta ao servidor deste PC e confere a seguranca
 //! `servidor --parear N` pareia com o servidor deste PC usando o PIN N
+//! `servidor --reconectar` entra de novo sem PIN, como o celular pareado
+//! `servidor --aparelhos`  lista os aparelhos pareados
+//! `servidor --revogar X`  remove o aparelho de id X (ou "todos")
 
+mod aparelhos;
 mod cliente;
 mod controle;
 mod descoberta;
@@ -16,11 +20,13 @@ mod testes_de_conexao;
 use std::collections::BTreeSet;
 use std::io;
 use std::net::UdpSocket;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use aparelhos::Aparelhos;
 use descoberta::{PERGUNTA, PORTA_CONTROLE, PORTA_DESCOBERTA};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn procurar() -> io::Result<()> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
@@ -53,8 +59,9 @@ fn procurar() -> io::Result<()> {
 }
 
 fn esperar() -> io::Result<()> {
-    let identidade = identidade::carregar_ou_criar(&identidade::pasta_padrao()?)?;
-    let contexto = controle::Contexto::novo(&identidade)?;
+    let pasta = identidade::pasta_padrao()?;
+    let identidade = identidade::carregar_ou_criar(&pasta)?;
+    let contexto = controle::Contexto::novo(&identidade, &pasta)?;
     let controle = porta::tcp(PORTA_CONTROLE)?;
     let descoberta = porta::udp(PORTA_DESCOBERTA)?;
     let nome = std::env::var("COMPUTERNAME").unwrap_or_default();
@@ -96,15 +103,76 @@ fn testar() -> io::Result<()> {
     Ok(())
 }
 
+/// Onde o "celular de teste" guarda a credencial. O app Android usara o
+/// Android Keystore, que cifra a senha.
+fn arquivo_do_celular_de_teste() -> io::Result<PathBuf> {
+    Ok(identidade::pasta_padrao()?.join("celular-teste.json"))
+}
+
+fn apresentar(impressao: Option<&str>) -> io::Result<cliente::Canal> {
+    let mut canal = cliente::conectar(([127, 0, 0, 1], PORTA_CONTROLE).into(), impressao)?;
+    controle::enviar(&mut canal, &json!({"type": "hello", "v": 1}))?;
+    controle::receber(&mut canal)?;
+    Ok(canal)
+}
+
 fn parear(pin: &str) -> io::Result<()> {
     if pin.len() != 6 || !pin.bytes().all(|b| b.is_ascii_digit()) {
         return Err(io::Error::other("o PIN tem exatamente 6 numeros"));
     }
-    let mut canal = cliente::conectar(([127, 0, 0, 1], PORTA_CONTROLE).into(), None)?;
-    controle::enviar(&mut canal, &json!({"type": "hello", "v": 1}))?;
-    controle::receber(&mut canal)?;
-    cliente::parear(&mut canal, pin)?;
+    let mut canal = apresentar(None)?;
+    let credencial = cliente::parear(&mut canal, pin, "Celular-de-teste")?;
+    let impressao = canal
+        .conn
+        .peer_certificates()
+        .and_then(|lista| lista.first())
+        .map(|certificado| identidade::impressao_digital(certificado))
+        .unwrap_or_default();
+    let dados = json!({
+        "fp": impressao,
+        "device": credencial.aparelho,
+        "token": pareamento::para_hex(&credencial.senha),
+    });
+    std::fs::write(arquivo_do_celular_de_teste()?, dados.to_string())?;
     println!("OK: pareado com o PIN.");
+    Ok(())
+}
+
+fn reconectar() -> io::Result<()> {
+    let texto = std::fs::read(arquivo_do_celular_de_teste()?)
+        .map_err(|_| io::Error::other("pareie primeiro, com --parear"))?;
+    let dados: Value = serde_json::from_slice(&texto)?;
+    let (Some(impressao), Some(aparelho), Some(senha)) = (
+        dados["fp"].as_str(),
+        dados["device"].as_str(),
+        dados["token"].as_str().and_then(pareamento::de_hex),
+    ) else {
+        return Err(io::Error::other("credencial salva danificada"));
+    };
+    let mut canal = apresentar(Some(impressao))?;
+    let credencial = aparelhos::Credencial {
+        aparelho: aparelho.to_string(),
+        senha,
+    };
+    cliente::autenticar(&mut canal, &credencial)?;
+    println!("OK: reconectado sem PIN.");
+    Ok(())
+}
+
+fn listar_aparelhos() -> io::Result<()> {
+    let lista = Aparelhos::em(&identidade::pasta_padrao()?).listar()?;
+    if lista.is_empty() {
+        println!("Nenhum aparelho pareado.");
+    }
+    for (id, nome) in lista {
+        println!("{id}  {nome}");
+    }
+    Ok(())
+}
+
+fn revogar(alvo: &str) -> io::Result<()> {
+    let quantos = Aparelhos::em(&identidade::pasta_padrao()?).revogar(alvo)?;
+    println!("Aparelhos removidos: {quantos}");
     Ok(())
 }
 
@@ -115,8 +183,13 @@ fn main() -> ExitCode {
         Some("--procurar") => procurar(),
         Some("--testar") => testar(),
         Some("--parear") => parear(&argumentos.next().unwrap_or_default()),
+        Some("--reconectar") => reconectar(),
+        Some("--aparelhos") => listar_aparelhos(),
+        Some("--revogar") => revogar(&argumentos.next().unwrap_or_default()),
         Some(_) => {
-            println!("Uso: servidor [--procurar | --testar | --parear PIN]");
+            println!(
+                "Uso: servidor [--procurar | --testar | --parear PIN | --reconectar | --aparelhos | --revogar ID]"
+            );
             return ExitCode::FAILURE;
         }
     };
