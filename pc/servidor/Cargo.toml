@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# Anuncio na rede local (mDNS).
+mdns-sd = { version = "0.23", default-features = false }
 # Desenha o QR Code.
 qrcode = { version = "0.15", default-features = false }
 # Lista as placas de rede do PC.

@@ -16,7 +16,7 @@ O PC é o servidor. O celular inicia a conexão. O PC só aceita origens das fai
 
 ## 2. Descoberta
 
-- mDNS: serviço `_minhawebcam._tcp.local.`
+- mDNS: serviço `_minhawebcam._tcp.local.`, com o nome do computador, a porta, o IP local e o campo TXT `v=1`. O anúncio é atualizado quando o PC muda de rede
 - Broadcast: o celular envia o texto `MINHAWEBCAM_DISCOVER 1` para a porta 47810. O PC responde com JSON de até 512 bytes:
 
 ```json

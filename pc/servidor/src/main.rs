@@ -9,6 +9,7 @@
 //! `servidor --aparelhos`  lista os aparelhos pareados
 //! `servidor --revogar X`  remove o aparelho de id X (ou "todos")
 
+mod anuncio;
 mod aparelhos;
 mod cliente;
 mod controle;
@@ -54,10 +55,18 @@ fn procurar() -> io::Result<()> {
     }
 
     if achados.is_empty() {
-        println!("Nenhum servidor encontrado.");
+        println!("Broadcast UDP: nenhum servidor encontrado.");
     }
     for (ip, resposta) in achados {
-        println!("Encontrado em {ip}: {resposta}");
+        println!("Broadcast UDP: encontrado em {ip}: {resposta}");
+    }
+
+    let por_mdns = anuncio::procurar(Duration::from_secs(3))?;
+    if por_mdns.is_empty() {
+        println!("mDNS: nenhum servidor encontrado.");
+    }
+    for linha in por_mdns {
+        println!("mDNS: encontrado {linha}");
     }
     Ok(())
 }
@@ -74,6 +83,10 @@ fn esperar() -> io::Result<()> {
     mostrar_convite(&contexto);
     println!("Aguardando conexao (TCP {PORTA_CONTROLE}, UDP {PORTA_DESCOBERTA}). Ctrl+C encerra.");
 
+    // Sem mDNS o broadcast continua funcionando, entao a falha so avisa.
+    if let Err(erro) = anuncio::anunciar(nome.clone(), PORTA_CONTROLE) {
+        println!("Anuncio mDNS desligado: {erro}");
+    }
     std::thread::spawn(move || descoberta::servir(&descoberta, &nome));
     let para_o_teclado = contexto.clone();
     std::thread::spawn(move || {
