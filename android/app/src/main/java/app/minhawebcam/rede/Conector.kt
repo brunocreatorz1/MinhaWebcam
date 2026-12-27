@@ -3,6 +3,8 @@ package app.minhawebcam.rede
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import app.minhawebcam.video.DestinoDeVideo
+import app.minhawebcam.video.SaidaDeVideo
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -113,7 +115,7 @@ class Conector(private val cofre: Cofre) {
                     senha = resposta.getString("token"),
                 ),
             )
-            sinalDeVida(it, ip)
+            transmitir(it, ip)
         }
     }
 
@@ -130,7 +132,30 @@ class Conector(private val cofre: Cofre) {
                 estadoAtual.value = Estado.Falha(Motivo.NAO_RECONHECIDO)
                 return
             }
-            sinalDeVida(it, ip)
+            transmitir(it, ip)
+        }
+    }
+
+    /** Pede o video ao PC e envia enquanto a conexao durar. */
+    private suspend fun transmitir(canal: Canal, ip: String) {
+        val inicio = canal.pedir(JSONObject().put("type", "capabilities"))
+        check(inicio.optString("type") == "start_stream") { "resposta inesperada" }
+        val destino = DestinoDeVideo(
+            ip = ip,
+            porta = inicio.getInt("port"),
+            chave = inicio.getString("key").chunked(2)
+                .map { it.toInt(16).toByte() }
+                .toByteArray(),
+            // O numero vai de 0 a 2^32-1; `toInt` mantem os mesmos bits.
+            sessao = inicio.getLong("session").toInt(),
+        )
+        destino.use {
+            SaidaDeVideo.ligar(it)
+            try {
+                sinalDeVida(canal, ip)
+            } finally {
+                SaidaDeVideo.desligar(it)
+            }
         }
     }
 

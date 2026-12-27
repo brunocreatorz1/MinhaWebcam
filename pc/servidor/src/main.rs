@@ -20,6 +20,7 @@ mod porta;
 mod rede;
 #[cfg(test)]
 mod testes_de_conexao;
+mod video;
 
 use std::collections::BTreeSet;
 use std::io;

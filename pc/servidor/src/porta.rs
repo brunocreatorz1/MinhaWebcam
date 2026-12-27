@@ -47,6 +47,13 @@ pub fn tcp(porta: u16) -> io::Result<TcpListener> {
     Ok(socket.into())
 }
 
+/// Porta livre para o video, com folga para um keyframe inteiro de uma vez.
+pub fn udp_video() -> io::Result<UdpSocket> {
+    let socket = preparar(Type::DGRAM, Protocol::UDP, 0)?;
+    socket.set_recv_buffer_size(4 * 1024 * 1024)?;
+    Ok(socket.into())
+}
+
 pub fn udp(porta: u16) -> io::Result<UdpSocket> {
     Ok(preparar(Type::DGRAM, Protocol::UDP, porta)?.into())
 }

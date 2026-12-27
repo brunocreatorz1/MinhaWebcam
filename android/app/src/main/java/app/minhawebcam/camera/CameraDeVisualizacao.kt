@@ -16,6 +16,7 @@ import android.util.Log
 import android.util.Size
 import android.view.Surface
 import android.view.SurfaceHolder
+import app.minhawebcam.video.SaidaDeVideo
 import java.util.concurrent.Executor
 
 private const val ETIQUETA = "MinhaWebcam"
@@ -82,7 +83,9 @@ class CameraDeVisualizacao(
 
     /** Sem codificador o app continua funcionando, so com a previa. */
     private fun criarCodificador(): CodificadorH264? = try {
-        CodificadorH264(tamanhoDoVideo(), aoMedir)
+        CodificadorH264(tamanhoDoVideo(), aoMedir) {
+            SaidaDeVideo.enviar(it.dados, it.keyframe, it.tempoUs)
+        }
     } catch (e: Exception) {
         Log.w(ETIQUETA, "Nao foi possivel criar o codificador", e)
         null
