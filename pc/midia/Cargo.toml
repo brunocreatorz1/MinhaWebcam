@@ -1,0 +1,11 @@
+[package]
+name = "midia"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# AES-256-GCM (a mesma biblioteca que o servidor ja usa).
+# "prebuilt-nasm" dispensa instalar o NASM no Windows (o rustls ja liga isso no servidor).
+aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
