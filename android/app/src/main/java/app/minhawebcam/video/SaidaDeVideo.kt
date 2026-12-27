@@ -31,10 +31,44 @@ class DestinoDeVideo(ip: String, porta: Int, chave: ByteArray, sessao: Int) : Cl
     override fun close() = socket.close()
 }
 
+/** Qualidade combinada com o PC no `start_stream`. */
+class ConfiguracaoDeVideo(
+    val largura: Int,
+    val altura: Int,
+    val fps: Int,
+    val bitrate: Int,
+)
+
 /** Liga a camera (que produz os quadros) a conexao (que diz o destino). */
 object SaidaDeVideo {
     @Volatile
     private var atual: DestinoDeVideo? = null
+
+    /** Quem sabe pedir um quadro completo ao codificador. */
+    @Volatile
+    private var aoPedirKeyframe: (() -> Unit)? = null
+
+    fun registrarPedidoDeKeyframe(pedido: () -> Unit) {
+        aoPedirKeyframe = pedido
+    }
+
+    /** O PC perdeu pacotes e pediu um keyframe novo. */
+    fun pedirKeyframe() {
+        aoPedirKeyframe?.invoke()
+    }
+
+    /** Quem sabe trocar a qualidade do codificador. */
+    @Volatile
+    private var aoConfigurar: ((ConfiguracaoDeVideo) -> Unit)? = null
+
+    fun registrarConfiguracao(configurar: (ConfiguracaoDeVideo) -> Unit) {
+        aoConfigurar = configurar
+    }
+
+    /** O PC escolheu a qualidade no `start_stream`: aplica no codificador. */
+    fun aplicarConfiguracao(configuracao: ConfiguracaoDeVideo) {
+        aoConfigurar?.invoke(configuracao)
+    }
 
     @Synchronized
     fun ligar(destino: DestinoDeVideo) {

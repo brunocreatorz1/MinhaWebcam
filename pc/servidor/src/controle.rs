@@ -274,6 +274,8 @@ fn atender_interno(
     let mut apresentado = false;
     // Ao sair desta funcao, a recepcao do video para junto.
     let mut recepcao = None;
+    // Pedidos de keyframe ja entregues ao celular.
+    let mut pedidos_entregues = 0u64;
 
     loop {
         let mensagem = receber(&mut canal)?;
@@ -282,7 +284,22 @@ fn atender_interno(
                 apresentado = true;
                 json!({"type": "hello", "v": 1})
             }
-            Some("ping") if apresentado => json!({"type": "pong"}),
+            Some("ping") if apresentado => {
+                // Se o video perdeu pacotes, a resposta ao ping e o pedido
+                // de keyframe; o celular pede o quadro completo e volta
+                // a pingar em seguida.
+                let pedidos = recepcao
+                    .as_ref()
+                    .map_or(0, |r: &video::Recepcao| {
+                        r.pedidos_de_keyframe.load(Ordering::SeqCst)
+                    });
+                if pedidos > pedidos_entregues {
+                    pedidos_entregues = pedidos;
+                    json!({"type": "request_keyframe"})
+                } else {
+                    json!({"type": "pong"})
+                }
+            }
             Some("pair") if apresentado && !*autenticado && !mensagem["qr"].is_null() => {
                 if !parear_qr(&mut canal, contexto, &mensagem)? {
                     return Ok(());
@@ -320,8 +337,21 @@ fn atender_interno(
                 json!({"type": "auth", "ok": true})
             }
             Some("capabilities") if *autenticado && recepcao.is_none() => {
+                // O celular anuncia cameras, tamanhos e codecs; o PC
+                // escolhe a qualidade e responde no `start_stream`.
+                let Some(qualidade) = video::escolher(&mensagem) else {
+                    println!("Celular sem H.264: nao da para transmitir.");
+                    return recusar(&mut canal, json!({"type": "error", "code": "codec"}));
+                };
+                println!(
+                    "Qualidade negociada: {}x{} a {} fps, {} kbps",
+                    qualidade.largura,
+                    qualidade.altura,
+                    qualidade.fps,
+                    qualidade.bitrate / 1000
+                );
                 let celular = canal.sock.tcp.peer_addr()?.ip();
-                let (nova, inicio) = video::iniciar(celular)?;
+                let (nova, inicio) = video::iniciar(celular, &qualidade)?;
                 recepcao = Some(nova);
                 inicio
             }

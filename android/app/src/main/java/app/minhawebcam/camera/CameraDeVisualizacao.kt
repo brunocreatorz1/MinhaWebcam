@@ -16,6 +16,7 @@ import android.util.Log
 import android.util.Size
 import android.view.Surface
 import android.view.SurfaceHolder
+import app.minhawebcam.video.ConfiguracaoDeVideo
 import app.minhawebcam.video.SaidaDeVideo
 import java.util.concurrent.Executor
 
@@ -23,7 +24,8 @@ private const val ETIQUETA = "MinhaWebcam"
 private const val ESPERA_PARA_TENTAR_DE_NOVO = 2000L
 
 /**
- * Mostra a camera traseira em uma superficie, usando Camera2.
+ * Mostra a camera frontal (padrao) ou a traseira em uma superficie,
+ * usando Camera2. `trocarCamera` alterna entre as duas sem sair do app.
  *
  * A camera trabalha em uma thread propria para nao travar a tela. A cada
  * `abrir` ou `fechar` a "geracao" muda, e respostas atrasadas sao descartadas.
@@ -45,25 +47,55 @@ class CameraDeVisualizacao(
     private var dispositivo: CameraDevice? = null
     private var codificador: CodificadorH264? = null
     private var geracao = 0
+    private var frontal = true
 
-    private fun idDaCamera(): String? {
-        val ids = gerente.cameraIdList
-        return ids.firstOrNull {
-            gerente.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
-                CameraCharacteristics.LENS_FACING_BACK
-        } ?: ids.firstOrNull()
+    // Qualidade atual do codificador; o PC pode trocar no `start_stream`.
+    private var configuracao = ConfiguracaoDeVideo(1280, 720, 30, 6_000_000)
+
+    init {
+        // Quando o PC perder pacotes, ele pede um keyframe por aqui.
+        SaidaDeVideo.registrarPedidoDeKeyframe { codificador?.pedirKeyframe() }
+        // E a qualidade negociada chega por aqui.
+        SaidaDeVideo.registrarConfiguracao { aplicarConfiguracao(it) }
     }
 
-    /** Maior tamanho 4:3 ate 1440x1080 que a camera oferece. */
+    fun temFrontal(): Boolean = idDaCamera(frontal = true) != null
+
+    fun temTraseira(): Boolean = idDaCamera(frontal = false) != null
+
+    private fun idDaCamera(frontal: Boolean = this.frontal): String? {
+        val procurada = if (frontal) {
+            CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            CameraCharacteristics.LENS_FACING_BACK
+        }
+        return gerente.cameraIdList.firstOrNull {
+            gerente.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
+                procurada
+        }
+    }
+
+    /** Camera escolhida; se ela nao existir, a outra; senao a primeira. */
+    private fun idAtual(): String? =
+        idDaCamera() ?: idDaCamera(frontal = !frontal)
+            ?: gerente.cameraIdList.firstOrNull()
+
+    /**
+     * Maior tamanho 4:3 ate 1440x1080 que a camera oferece. Se houver
+     * frontal e traseira, usa um tamanho que as duas aceitam, para a
+     * troca nao precisar mudar a superficie da previa.
+     */
     fun tamanhoIdeal(): Size {
         val padrao = Size(640, 480)
         return try {
-            val id = idDaCamera() ?: return padrao
-            gerente.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                ?.getOutputSizes(SurfaceHolder::class.java)
-                ?.filter { it.width * 3 == it.height * 4 && it.width <= 1440 }
-                ?.maxByOrNull { it.width }
+            val ids = listOfNotNull(idDaCamera(frontal = true), idDaCamera(frontal = false))
+                .distinct()
+            val conjuntos = ids.map { tamanhosDaPrevia(it) }
+            val comuns = conjuntos.reduceOrNull { a, b -> a intersect b }.orEmpty()
+            val candidatos = comuns.ifEmpty { conjuntos.firstOrNull().orEmpty() }
+            candidatos
+                .filter { it.width * 3 == it.height * 4 && it.width <= 1440 }
+                .maxByOrNull { it.width }
                 ?: padrao
         } catch (e: Exception) {
             Log.w(ETIQUETA, "Nao foi possivel ler os tamanhos da camera", e)
@@ -71,19 +103,37 @@ class CameraDeVisualizacao(
         }
     }
 
-    /** 1280x720 se a camera oferecer; senao o mesmo tamanho da previa. */
+    private fun tamanhosDaPrevia(id: String): Set<Size> =
+        gerente.getCameraCharacteristics(id)
+            .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(SurfaceHolder::class.java)
+            ?.toSet()
+            .orEmpty()
+
+    /**
+     * O tamanho combinado com o PC, se esta camera oferecer. Se nao
+     * oferecer (trocou de camera depois de negociar), cai para o maior
+     * tamanho da escada que ela aceita; o PC reescala o que chegar.
+     */
     private fun tamanhoDoVideo(): Size {
-        val desejado = Size(1280, 720)
-        val id = idDaCamera() ?: return tamanhoIdeal()
+        val desejado = Size(configuracao.largura, configuracao.altura)
+        val id = idAtual() ?: return tamanhoIdeal()
         val oferecidos = gerente.getCameraCharacteristics(id)
             .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?.getOutputSizes(MediaCodec::class.java)
-        return if (oferecidos?.contains(desejado) == true) desejado else tamanhoIdeal()
+            ?.toSet()
+            .orEmpty()
+        if (desejado in oferecidos) return desejado
+        val escada = listOf(
+            Size(1280, 720), Size(1920, 1080), Size(960, 540),
+            Size(854, 480), Size(640, 360),
+        )
+        return escada.firstOrNull { it in oferecidos } ?: tamanhoIdeal()
     }
 
     /** Sem codificador o app continua funcionando, so com a previa. */
     private fun criarCodificador(): CodificadorH264? = try {
-        CodificadorH264(tamanhoDoVideo(), aoMedir) {
+        CodificadorH264(tamanhoDoVideo(), configuracao.fps, configuracao.bitrate, aoMedir) {
             SaidaDeVideo.enviar(it.dados, it.keyframe, it.tempoUs)
         }
     } catch (e: Exception) {
@@ -96,6 +146,39 @@ class CameraDeVisualizacao(
         if (nova == superficie) return
         fechar()
         superficie = nova
+        codificador = criarCodificador()
+        conectar()
+    }
+
+    /** Troca entre frontal e traseira, reabrindo a camera na mesma tela. */
+    @Synchronized
+    fun trocarCamera(usarFrontal: Boolean) {
+        if (usarFrontal == frontal) return
+        frontal = usarFrontal
+        reabrir()
+    }
+
+    /** Aplica a qualidade negociada com o PC, se for diferente da atual. */
+    @Synchronized
+    fun aplicarConfiguracao(nova: ConfiguracaoDeVideo) {
+        val atual = configuracao
+        if (nova.largura == atual.largura && nova.altura == atual.altura &&
+            nova.fps == atual.fps && nova.bitrate == atual.bitrate
+        ) {
+            return
+        }
+        configuracao = nova
+        reabrir()
+    }
+
+    /**
+     * Fecha e reabre na mesma superficie, com codificador novo: o PC
+     * recebe um keyframe completo ja na camera/qualidade nova.
+     */
+    private fun reabrir() {
+        val atual = superficie ?: return
+        fechar()
+        superficie = atual
         codificador = criarCodificador()
         conectar()
     }
@@ -124,7 +207,7 @@ class CameraDeVisualizacao(
     private fun conectar() {
         val minha = geracao
         try {
-            val id = idDaCamera() ?: error("aparelho sem camera")
+            val id = idAtual() ?: error("aparelho sem camera")
             gerente.openCamera(
                 id,
                 executor,

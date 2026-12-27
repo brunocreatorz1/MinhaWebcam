@@ -12,8 +12,6 @@ import android.util.Size
 import android.view.Surface
 
 private const val ETIQUETA = "MinhaWebcam"
-private const val QUADROS_POR_SEGUNDO = 30
-private const val BITS_POR_SEGUNDO = 6_000_000
 private const val SEGUNDOS_ENTRE_KEYFRAMES = 2
 
 /** Um quadro comprimido. Keyframes ja levam junto SPS e PPS. */
@@ -23,10 +21,14 @@ class QuadroCodificado(val dados: ByteArray, val keyframe: Boolean, val tempoUs:
  * Codificador H.264 pelo hardware do celular. A camera desenha em `entrada`
  * e cada quadro comprimido chega em `aoCodificar`, em uma thread propria.
  *
+ * @param fps quadros por segundo combinados com o PC.
+ * @param bitrate bits por segundo combinados com o PC.
  * @param aoMedir chamado cerca de uma vez por segundo com fps e kbps.
  */
 class CodificadorH264(
     tamanho: Size,
+    fps: Int,
+    bitrate: Int,
     private val aoMedir: (Int, Int) -> Unit,
     private val aoCodificar: (QuadroCodificado) -> Unit = {},
 ) {
@@ -52,8 +54,8 @@ class CodificadorH264(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
             )
-            setInteger(MediaFormat.KEY_BIT_RATE, BITS_POR_SEGUNDO)
-            setInteger(MediaFormat.KEY_FRAME_RATE, QUADROS_POR_SEGUNDO)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, SEGUNDOS_ENTRE_KEYFRAMES)
             // Pouco atraso: tempo real e sem quadros que dependem do futuro.
             setInteger(MediaFormat.KEY_PRIORITY, 0)

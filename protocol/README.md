@@ -45,9 +45,17 @@ Cada mensagem tem o campo `type` com o nome. Exemplos: `{"type": "hello", "v": 1
 | `ping` / `pong` | ambos | Sinal de vida |
 | `error` | ambos | Código e descrição do erro |
 
-Depois de autenticado, o celular envia `{"type": "capabilities"}` e o PC responde `start_stream`, com os campos `codec`, `width`, `height`, `fps`, `bitrate`, `port` (UDP), `session` (inteiro de 32 bits) e `key` (32 bytes em hexadecimal).
+Depois de autenticado, o celular envia `capabilities` com o que sabe fazer: codecs, câmeras (frontal/traseira) com os tamanhos 16:9 que cada uma aceita para o codificador, e o fps máximo:
 
-`ping` é enviado a cada 1 s. Após 3 s sem resposta, a conexão é encerrada e o PC volta a aguardar.
+```json
+{"type": "capabilities", "codecs": ["h264"], "max_fps": 30,
+ "cameras": [{"facing": "front", "sizes": [[1920, 1080], [1280, 720]]},
+             {"facing": "back", "sizes": [[1920, 1080], [1280, 720]]}]}
+```
+
+O PC escolhe a qualidade e responde `start_stream`, com os campos `codec`, `width`, `height`, `fps`, `bitrate`, `port` (UDP), `session` (inteiro de 32 bits) e `key` (32 bytes em hexadecimal). A escolha prefere um tamanho que todas as câmeras aceitam (para a troca de câmera não quebrar o codificador), nesta ordem: 1280×720, 1920×1080, 960×540, 854×480, 640×360. O fps é o menor entre 30 e o `max_fps` do celular, e o bitrate acompanha o tamanho (720p a 30 fps = 6 Mbps; 1080p = 10 Mbps; 480p = 2,5 Mbps). O celular pode mandar `prefer: [largura, altura]` com a qualidade que o usuário escolheu no app; o PC respeita se couber nas câmeras, senão usa o maior tamanho que couber sem passar do escolhido. Trocar a qualidade com a transmissão ativa faz o celular reconectar e renegociar. Sem lista de tamanhos, vale o padrão 1280×720 a 30 fps e 6 Mbps. Se o celular anunciar codecs sem `h264`, o PC responde o erro `codec` e encerra. O celular confere o `start_stream` (codec, tamanho par dentro dos limites) antes de aplicar no codificador; tamanhos diferentes de 1280×720 são reescalados no PC para o formato da câmera virtual.
+
+`ping` é enviado a cada 0,5 s. Após 3 s sem resposta, a conexão é encerrada e o PC volta a aguardar. Se o vídeo perdeu pacotes, a resposta ao `ping` é `request_keyframe` em vez de `pong`.
 
 ## 4. Pareamento
 

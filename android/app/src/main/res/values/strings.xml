@@ -19,4 +19,7 @@
     <string name="nao_reconhecido">O PC não reconhece mais este celular. Escaneie o QR Code de novo.</string>
     <string name="leitor_falhou">Não foi possível abrir o leitor. Verifique a internet e tente de novo.</string>
     <string name="codificando">Codificando: %1$d fps • %2$d kbps</string>
+    <string name="usar_camera_frontal">Usar câmera frontal</string>
+    <string name="usar_camera_traseira">Usar câmera traseira</string>
+    <string name="qualidade">Qualidade do vídeo</string>
 </resources>

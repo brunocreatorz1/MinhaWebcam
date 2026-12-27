@@ -121,6 +121,7 @@ private fun ImagemDaCamera() {
     val contexto = LocalContext.current
     var falha by remember { mutableStateOf(false) }
     var medida by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var frontal by rememberSaveable { mutableStateOf(true) }
     val camera = remember {
         CameraDeVisualizacao(
             contexto,
@@ -129,6 +130,8 @@ private fun ImagemDaCamera() {
         )
     }
     DisposableEffect(camera) { onDispose { camera.encerrar() } }
+    // Na primeira vez e igual ao padrao da camera, entao nao faz nada.
+    LaunchedEffect(frontal) { camera.trocarCamera(frontal) }
 
     AndroidView(
         factory = { c ->
@@ -159,6 +162,26 @@ private fun ImagemDaCamera() {
             }
         },
     )
+    val temAsDuas = remember { camera.temFrontal() && camera.temTraseira() }
+    if (temAsDuas) {
+        Button(
+            onClick = { frontal = !frontal },
+            modifier = Modifier
+                .fillMaxSize()
+                .wrapContentSize(Alignment.TopEnd)
+                .padding(8.dp),
+        ) {
+            Text(
+                stringResource(
+                    if (frontal) {
+                        R.string.usar_camera_traseira
+                    } else {
+                        R.string.usar_camera_frontal
+                    },
+                ),
+            )
+        }
+    }
     medida?.let { (fps, kbps) ->
         Text(
             text = stringResource(R.string.codificando, fps, kbps),

@@ -75,8 +75,11 @@ fun CartaoDeEstado() {
     ) { permitido = it }
     val computadores = if (permitido) buscaContinua() else emptyList()
 
-    val conector = remember { Conector(Cofre(contexto.applicationContext)) }
+    val conector = remember {
+        Conector(Cofre(contexto.applicationContext), contexto.applicationContext)
+    }
     val estado by conector.estado.collectAsState()
+    val qualidade by conector.qualidade.collectAsState()
     conector.encontrados = computadores.map { it.ip }
     val ciclo = (LocalActivity.current as? ComponentActivity)?.lifecycle
     if (permitido && ciclo != null) {
@@ -93,6 +96,34 @@ fun CartaoDeEstado() {
         ) {
             val atual = estado
             Titulo(atual)
+            Text(
+                text = stringResource(R.string.qualidade),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((valor, rotulo) in listOf(
+                    "auto" to "Auto",
+                    "480" to "480p",
+                    "720" to "720p",
+                    "1080" to "1080p",
+                )) {
+                    if (qualidade == valor) {
+                        Button(
+                            onClick = { conector.definirQualidade(valor) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(rotulo)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { conector.definirQualidade(valor) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(rotulo)
+                        }
+                    }
+                }
+            }
 
             if (!permitido) {
                 Text(stringResource(R.string.sem_permissao_rede))
