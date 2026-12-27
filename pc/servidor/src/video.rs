@@ -8,7 +8,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::rand;
-use midia::{DATAGRAMA_MAXIMO, Receptor};
+use decodificador::Decodificador;
+use midia::{DATAGRAMA_MAXIMO, Quadro, Receptor};
 use pareamento::para_hex;
 use serde_json::{Value, json};
 
@@ -65,6 +66,54 @@ pub fn iniciar(celular: IpAddr) -> io::Result<(Recepcao, Value)> {
     Ok((recepcao, inicio))
 }
 
+/// Decodifica so o que faz sentido: depois de uma perda, os quadros seguintes
+/// dependem do que faltou, entao espera o proximo keyframe.
+struct Imagens {
+    decodificador: Option<Decodificador>,
+    esperando_keyframe: bool,
+    largura: u32,
+    altura: u32,
+}
+
+impl Imagens {
+    fn novo() -> Self {
+        let decodificador = Decodificador::novo()
+            .inspect_err(|erro| println!("Sem decodificador de video: {erro}"))
+            .ok();
+        Self {
+            decodificador,
+            esperando_keyframe: true,
+            largura: 0,
+            altura: 0,
+        }
+    }
+
+    /// Devolve quantas imagens sairam deste quadro.
+    fn decodificar(&mut self, quadro: &Quadro, houve_perda: bool) -> u64 {
+        self.esperando_keyframe |= houve_perda;
+        if self.esperando_keyframe && !quadro.keyframe {
+            return 0;
+        }
+        self.esperando_keyframe = false;
+        let Some(decodificador) = self.decodificador.as_mut() else {
+            return 0;
+        };
+        match decodificador.decodificar(&quadro.dados, quadro.tempo_us) {
+            Ok(imagens) => {
+                if let Some(imagem) = imagens.last() {
+                    (self.largura, self.altura) = (imagem.largura, imagem.altura);
+                }
+                imagens.len() as u64
+            }
+            Err(erro) => {
+                println!("\nFalha ao decodificar: {erro}");
+                self.esperando_keyframe = true;
+                0
+            }
+        }
+    }
+}
+
 fn receber(
     socket: &UdpSocket,
     celular: IpAddr,
@@ -78,34 +127,39 @@ fn receber(
     let (mut quadros, mut bytes, mut perdidos) = (0u64, 0u64, 0u64);
     let mut ultimo: Option<u32> = None;
     let mut mostrou = false;
+    let mut imagens = Imagens::novo();
+    let mut decodificados = 0u64;
 
     while !parar.load(Ordering::SeqCst) {
         if let Ok((tamanho, origem)) = socket.recv_from(&mut buffer)
             && origem.ip() == celular
             && let Some(quadro) = receptor.receber(&buffer[..tamanho])
         {
-            if let Some(anterior) = ultimo {
-                perdidos += u64::from(quadro.numero.saturating_sub(anterior + 1));
-            }
+            let faltaram = ultimo.map_or(0, |a| quadro.numero.saturating_sub(a + 1));
+            perdidos += u64::from(faltaram);
             ultimo = Some(quadro.numero);
             quadros += 1;
             bytes += quadro.dados.len() as u64;
             total.fetch_add(1, Ordering::SeqCst);
+            decodificados += imagens.decodificar(&quadro, faltaram > 0);
         }
 
         let passou = marco.elapsed().as_millis() as u64;
         if passou >= 1000 {
             let texto = format!(
-                "Video: {} quadros/s, {} kbps, {perdidos} perdidos",
+                "Video: {} quadros/s, {} kbps, {perdidos} perdidos, {} decodificados {}x{}",
                 quadros * 1000 / passou,
-                bytes * 8 / passou
+                bytes * 8 / passou,
+                decodificados * 1000 / passou,
+                imagens.largura,
+                imagens.altura
             );
             // `\r` volta ao inicio da linha; os espacos apagam o texto anterior.
-            print!("\r{texto:<60}");
+            print!("\r{texto:<78}");
             let _ = io::stdout().flush();
             mostrou = true;
             marco = Instant::now();
-            (quadros, bytes, perdidos) = (0, 0, 0);
+            (quadros, bytes, perdidos, decodificados) = (0, 0, 0, 0);
         }
     }
     if mostrou {

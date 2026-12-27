@@ -14,6 +14,8 @@ qrcode = { version = "0.15", default-features = false }
 netdev = "0.48"
 # Pareamento por PIN (codigo proprio, na pasta ao lado).
 pareamento = { path = "../pareamento" }
+# Decodificador H.264 (codigo proprio, na pasta ao lado).
+decodificador = { path = "../decodificador" }
 # Pacotes de video (codigo proprio, na pasta ao lado).
 midia = { path = "../midia" }
 # TLS 1.3 (criptografia da conexao), sem as versoes antigas do protocolo.
