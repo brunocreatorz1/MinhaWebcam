@@ -7,4 +7,8 @@
     <string name="aguardando">Aguardando conexão</string>
     <string name="checklist">• Abra o MinhaWebcam no computador\n• Use o mesmo Wi-Fi no celular e no PC\n• O cabo USB é opcional</string>
     <string name="escanear_qr">Escanear QR Code (em breve)</string>
+    <string name="procurando">Procurando computadores na rede…</string>
+    <string name="encontrados">Computador encontrado. A conexão chega no próximo passo.</string>
+    <string name="sem_permissao_rede">Para achar o seu PC, o app precisa da permissão de rede local.</string>
+    <string name="permitir_rede">Permitir rede local</string>
 </resources>
