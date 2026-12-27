@@ -16,6 +16,11 @@ O projeto está em desenvolvimento inicial. As proteções abaixo são **metas**
 - Um computador ou celular já comprometido por programas maliciosos
 - Pessoas com quem você compartilhou o QR Code ou o PIN
 
+## Limitações conhecidas
+
+- A biblioteca de pareamento (`spake2`, versão preliminar) não passou por auditoria independente
+- A chave privada do PC fica na pasta de dados do usuário, ainda sem cifragem em disco
+
 ## Como relatar uma falha
 
 Não abra uma issue pública. Use o botão **Report a vulnerability**, na aba **Security** do repositório no GitHub.

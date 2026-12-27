@@ -2,26 +2,51 @@
 
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use pareamento::{Lado, Porteiro, Troca, de_hex, para_hex};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Value, json};
 
 use crate::descoberta::origem_permitida;
-use crate::identidade::Identidade;
+use crate::identidade::{Identidade, impressao_digital};
 
 pub const TAMANHO_MAXIMO: usize = 65_536;
 /// Sem sinal de vida por este tempo, a conexao e encerrada.
 const SILENCIO_MAXIMO: Duration = Duration::from_secs(3);
 /// Quem ainda nao se autenticou nao pode ocupar o servidor alem deste prazo.
-/// O pareamento ainda nao existe, entao hoje vale para todas as conexoes.
 const PRAZO_SEM_AUTENTICACAO: Duration = Duration::from_secs(10);
 const CONEXOES_MAXIMAS: usize = 8;
+/// Depois de pareado, so o limite de silencio continua valendo.
+const SEM_PRAZO: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
-pub fn configurar(identidade: &Identidade) -> io::Result<Arc<ServerConfig>> {
+type Canal = StreamOwned<ServerConnection, ComPrazo>;
+
+/// Dados que todas as conexoes usam.
+pub struct Contexto {
+    pub configuracao: Arc<ServerConfig>,
+    pub impressao: String,
+    pub porteiro: Mutex<Porteiro>,
+}
+
+impl Contexto {
+    pub fn novo(identidade: &Identidade) -> io::Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            configuracao: configurar(identidade)?,
+            impressao: impressao_digital(&identidade.certificado),
+            porteiro: Mutex::new(Porteiro::novo()),
+        }))
+    }
+
+    pub fn porteiro(&self) -> MutexGuard<'_, Porteiro> {
+        self.porteiro.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn configurar(identidade: &Identidade) -> io::Result<Arc<ServerConfig>> {
     let provedor = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let certificado = CertificateDer::from(identidade.certificado.clone());
     let chave = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identidade.chave.clone()));
@@ -96,15 +121,70 @@ impl Write for ComPrazo {
     }
 }
 
+/// Envia um erro e fecha a conexao com educacao.
+fn recusar(canal: &mut Canal, erro: Value) -> io::Result<()> {
+    enviar(canal, &erro)?;
+    canal.conn.send_close_notify();
+    canal.flush()
+}
+
+fn campo_hex(mensagem: &Value, nome: &str) -> Option<Vec<u8>> {
+    mensagem[nome].as_str().and_then(de_hex)
+}
+
+/// Pareamento por PIN. `Ok(true)` se o aparelho provou que sabe o PIN.
+/// Cada conexao tem direito a uma unica tentativa.
+fn parear(canal: &mut Canal, contexto: &Contexto, pedido: &Value) -> io::Result<bool> {
+    let erro = |codigo: &str| json!({"type": "error", "code": codigo});
+    let Some(do_celular) = campo_hex(pedido, "pake") else {
+        recusar(canal, erro("protocolo"))?;
+        return Ok(false);
+    };
+    let tentativa = contexto.porteiro().tentar(Instant::now());
+    let pin = match tentativa {
+        Ok(pin) => pin,
+        Err(falta) => {
+            let mut resposta = erro("bloqueado");
+            resposta["seconds"] = json!(falta.as_secs() + 1);
+            recusar(canal, resposta)?;
+            return Ok(false);
+        }
+    };
+
+    let (troca, do_pc) = Troca::iniciar(Lado::Pc, &pin, &contexto.impressao);
+    let Some(chave) = troca.terminar(&do_celular) else {
+        recusar(canal, erro("protocolo"))?;
+        return Ok(false);
+    };
+    enviar(canal, &json!({"type": "pair", "pake": para_hex(&do_pc)}))?;
+
+    let confirmacao = receber(canal)?;
+    let correto = confirmacao["type"] == "pair"
+        && campo_hex(&confirmacao, "proof")
+            .is_some_and(|prova| chave.confere(Lado::Celular, &prova));
+    if !correto {
+        println!("Tentativa de pareamento com PIN errado.");
+        recusar(canal, erro("pin"))?;
+        return Ok(false);
+    }
+
+    contexto.porteiro().sucesso();
+    let prova = para_hex(&chave.prova(Lado::Pc));
+    enviar(canal, &json!({"type": "pair", "proof": prova}))?;
+    println!("Aparelho pareado. Novo PIN: {}", contexto.porteiro().pin());
+    Ok(true)
+}
+
 /// Conversa com um aparelho. Qualquer coisa fora do protocolo encerra.
-fn atender(tcp: TcpStream, configuracao: Arc<ServerConfig>) -> io::Result<()> {
-    let conexao = ServerConnection::new(configuracao).map_err(io::Error::other)?;
+fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
+    let conexao = ServerConnection::new(contexto.configuracao.clone()).map_err(io::Error::other)?;
     let tcp = ComPrazo {
         tcp,
         fim: Instant::now() + PRAZO_SEM_AUTENTICACAO,
     };
     let mut canal = StreamOwned::new(conexao, tcp);
     let mut apresentado = false;
+    let mut pareado = false;
 
     loop {
         let mensagem = receber(&mut canal)?;
@@ -114,18 +194,30 @@ fn atender(tcp: TcpStream, configuracao: Arc<ServerConfig>) -> io::Result<()> {
                 json!({"type": "hello", "v": 1})
             }
             Some("ping") if apresentado => json!({"type": "pong"}),
-            _ => {
-                enviar(&mut canal, &json!({"type": "error", "code": "protocolo"}))?;
-                canal.conn.send_close_notify();
-                return canal.flush();
+            Some("pair") if apresentado && !pareado => {
+                let antes = contexto.porteiro().pin().to_string();
+                let resultado = parear(&mut canal, contexto, &mensagem);
+                // O PIN mudar sem pareamento significa bloqueio, mesmo que o
+                // outro lado tenha desconectado no meio.
+                let depois = contexto.porteiro().pin().to_string();
+                if antes != depois && !matches!(resultado, Ok(true)) {
+                    println!("Muitas tentativas: bloqueado por 60 s. Novo PIN: {depois}");
+                }
+                if !resultado? {
+                    return Ok(());
+                }
+                pareado = true;
+                canal.sock.fim = Instant::now() + SEM_PRAZO;
+                continue;
             }
+            _ => return recusar(&mut canal, json!({"type": "error", "code": "protocolo"})),
         };
         enviar(&mut canal, &resposta)?;
     }
 }
 
 /// Aceita conexoes. Um cliente com problema nunca derruba o servidor.
-pub fn servir(porta: &TcpListener, configuracao: Arc<ServerConfig>) {
+pub fn servir(porta: &TcpListener, contexto: Arc<Contexto>) {
     let ativas = Arc::new(AtomicUsize::new(0));
     for tcp in porta.incoming() {
         let Ok(tcp) = tcp else {
@@ -143,11 +235,11 @@ pub fn servir(porta: &TcpListener, configuracao: Arc<ServerConfig>) {
             continue;
         }
         let vaga = Vaga(ativas.clone());
-        let configuracao = configuracao.clone();
+        let contexto = contexto.clone();
         std::thread::spawn(move || {
             let _vaga = vaga;
             println!("Conexao de {}", origem.ip());
-            let _ = atender(tcp, configuracao);
+            let _ = atender(tcp, &contexto);
             println!("Conexao encerrada. Aguardando conexao.");
         });
     }

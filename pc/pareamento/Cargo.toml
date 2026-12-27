@@ -1,0 +1,15 @@
+[package]
+name = "pareamento"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Codigo sem nada de Windows: o app Android podera usar exatamente o mesmo.
+[dependencies]
+# PAKE: prova que os dois lados sabem o PIN sem envia-lo. Versao travada.
+spake2 = { version = "=0.5.0-pre.0", features = ["getrandom"] }
+hmac = "0.13"
+sha2 = "0.11"
+# Numeros aleatorios do sistema.
+getrandom = "0.4"

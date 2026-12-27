@@ -3,6 +3,7 @@
 //! `servidor`            espera o celular
 //! `servidor --procurar` procura servidores, como o celular fara
 //! `servidor --testar`   conecta ao servidor deste PC e confere a seguranca
+//! `servidor --parear N` pareia com o servidor deste PC usando o PIN N
 
 mod cliente;
 mod controle;
@@ -53,19 +54,17 @@ fn procurar() -> io::Result<()> {
 
 fn esperar() -> io::Result<()> {
     let identidade = identidade::carregar_ou_criar(&identidade::pasta_padrao()?)?;
-    let configuracao = controle::configurar(&identidade)?;
+    let contexto = controle::Contexto::novo(&identidade)?;
     let controle = porta::tcp(PORTA_CONTROLE)?;
     let descoberta = porta::udp(PORTA_DESCOBERTA)?;
     let nome = std::env::var("COMPUTERNAME").unwrap_or_default();
 
-    println!(
-        "Impressao digital deste PC: {}",
-        identidade::impressao_digital(&identidade.certificado)
-    );
+    println!("Impressao digital deste PC: {}", contexto.impressao);
+    println!("PIN de pareamento: {}", contexto.porteiro().pin());
     println!("Aguardando conexao (TCP {PORTA_CONTROLE}, UDP {PORTA_DESCOBERTA}). Ctrl+C encerra.");
 
     std::thread::spawn(move || descoberta::servir(&descoberta, &nome));
-    controle::servir(&controle, configuracao);
+    controle::servir(&controle, contexto);
     Ok(())
 }
 
@@ -74,7 +73,7 @@ fn testar() -> io::Result<()> {
     let impressao = identidade::impressao_digital(&identidade.certificado);
     let endereco = ([127, 0, 0, 1], PORTA_CONTROLE).into();
 
-    let mut canal = cliente::conectar(endereco, &impressao)?;
+    let mut canal = cliente::conectar(endereco, Some(&impressao))?;
     controle::enviar(&mut canal, &json!({"type": "hello", "v": 1}))?;
     controle::receber(&mut canal)?;
     let inicio = Instant::now();
@@ -89,7 +88,7 @@ fn testar() -> io::Result<()> {
         inicio.elapsed().as_secs_f64() * 1000.0
     );
 
-    let mut falso = cliente::conectar(endereco, &"0".repeat(64))?;
+    let mut falso = cliente::conectar(endereco, Some(&"0".repeat(64)))?;
     if controle::enviar(&mut falso, &json!({"type": "hello", "v": 1})).is_ok() {
         return Err(io::Error::other("certificado falso foi aceito"));
     }
@@ -97,13 +96,27 @@ fn testar() -> io::Result<()> {
     Ok(())
 }
 
+fn parear(pin: &str) -> io::Result<()> {
+    if pin.len() != 6 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(io::Error::other("o PIN tem exatamente 6 numeros"));
+    }
+    let mut canal = cliente::conectar(([127, 0, 0, 1], PORTA_CONTROLE).into(), None)?;
+    controle::enviar(&mut canal, &json!({"type": "hello", "v": 1}))?;
+    controle::receber(&mut canal)?;
+    cliente::parear(&mut canal, pin)?;
+    println!("OK: pareado com o PIN.");
+    Ok(())
+}
+
 fn main() -> ExitCode {
-    let resultado = match std::env::args().nth(1).as_deref() {
+    let mut argumentos = std::env::args().skip(1);
+    let resultado = match argumentos.next().as_deref() {
         None => esperar(),
         Some("--procurar") => procurar(),
         Some("--testar") => testar(),
+        Some("--parear") => parear(&argumentos.next().unwrap_or_default()),
         Some(_) => {
-            println!("Uso: servidor [--procurar | --testar]");
+            println!("Uso: servidor [--procurar | --testar | --parear PIN]");
             return ExitCode::FAILURE;
         }
     };

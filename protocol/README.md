@@ -59,7 +59,16 @@ O celular só continua se o certificado do servidor tiver a impressão digital `
 
 ### PIN de 6 dígitos
 
-O PIN nunca é enviado. Usa-se uma troca do tipo PAKE (os dois lados provam que conhecem o PIN sem revelá-lo), vinculada à impressão digital do certificado. A biblioteca será definida na implementação.
+O PIN nunca é enviado. Usa-se SPAKE2 (grupo Ed25519), uma troca do tipo PAKE: os dois lados provam que conhecem o PIN sem revelá-lo. A implementação está em `pc/pareamento`.
+
+As identidades são `celular:<fp>` e `pc:<fp>`, onde `fp` é a impressão digital do certificado que cada lado vê. Os campos binários vão em hexadecimal.
+
+1. Celular: `{"type": "pair", "pake": "..."}`
+2. PC: `{"type": "pair", "pake": "..."}`
+3. Celular: `{"type": "pair", "proof": "..."}`, com HMAC-SHA256(chave, `minhawebcam celular` + fp)
+4. PC: `{"type": "pair", "proof": "..."}`, com o rótulo `minhawebcam pc`
+
+Erros: `pin` e `bloqueado` (com `seconds`). Cada conexão tem direito a uma tentativa, que conta a partir da mensagem 1.
 
 Após 5 erros, o pareamento é bloqueado por 60 s e um novo PIN é gerado. O limite vale para o PC inteiro, não apenas por IP.
 
