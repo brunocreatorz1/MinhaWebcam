@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">MinhaWebcam</string>
+    <string name="camera_em_breve">A imagem da câmera vai aparecer aqui</string>
+    <string name="aguardando">Aguardando conexão</string>
+    <string name="checklist">• Abra o MinhaWebcam no computador\n• Use o mesmo Wi-Fi no celular e no PC\n• O cabo USB é opcional</string>
+    <string name="escanear_qr">Escanear QR Code (em breve)</string>
 </resources>
