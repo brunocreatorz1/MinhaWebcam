@@ -4,6 +4,7 @@
 mod ativador;
 mod fluxo;
 mod fonte;
+mod ponte;
 mod quadro;
 
 use std::ffi::c_void;

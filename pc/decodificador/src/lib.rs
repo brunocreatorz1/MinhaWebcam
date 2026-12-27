@@ -8,7 +8,7 @@ pub struct Imagem {
     /// Tamanho visivel.
     pub largura: u32,
     pub altura: u32,
-    /// NV12 como o decodificador entregou (pode ter bordas de alinhamento).
+    /// NV12 compacto, sem bordas: `largura * altura * 3 / 2` bytes.
     pub dados: Vec<u8>,
 }
 

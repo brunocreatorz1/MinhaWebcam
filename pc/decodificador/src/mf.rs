@@ -40,6 +40,12 @@ pub struct Decodificador {
     transformacao: IMFTransform,
     largura: u32,
     altura: u32,
+    /// Distancia em bytes entre duas linhas na memoria do decodificador.
+    passo: usize,
+    /// Altura com as bordas de alinhamento (onde comeca o plano de cor).
+    altura_codificada: usize,
+    deslocamento_x: usize,
+    deslocamento_y: usize,
     _ambiente: Ambiente,
 }
 
@@ -63,6 +69,10 @@ impl Decodificador {
                 transformacao,
                 largura: 0,
                 altura: 0,
+                passo: 0,
+                altura_codificada: 0,
+                deslocamento_x: 0,
+                deslocamento_y: 0,
                 _ambiente: ambiente,
             };
             decodificador.escolher_saida()?;
@@ -105,7 +115,14 @@ impl Decodificador {
                     continue;
                 }
                 self.transformacao.SetOutputType(0, &tipo, 0)?;
-                (self.largura, self.altura) = tamanho_visivel(&tipo);
+                (
+                    self.largura,
+                    self.altura,
+                    self.passo,
+                    self.altura_codificada,
+                    self.deslocamento_x,
+                    self.deslocamento_y,
+                ) = geometria(&tipo);
             }
             break;
         }
@@ -137,7 +154,15 @@ impl Decodificador {
                         imagens.push(Imagem {
                             largura: self.largura,
                             altura: self.altura,
-                            dados: copiar(&amostra)?,
+                            dados: copiar(
+                                &amostra,
+                                self.largura as usize,
+                                self.altura as usize,
+                                self.passo,
+                                self.altura_codificada,
+                                self.deslocamento_x,
+                                self.deslocamento_y,
+                            )?,
                         });
                     }
                     Err(erro) if erro.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
@@ -153,10 +178,20 @@ impl Decodificador {
 }
 
 /// O decodificador trabalha em blocos de 16; a "abertura" diz o que aparece.
-fn tamanho_visivel(tipo: &IMFMediaType) -> (u32, u32) {
-    let mut abertura = MFVideoArea::default();
-    // SAFETY: o destino tem exatamente o tamanho da estrutura.
+/// Devolve (largura, altura, passo, altura codificada, deslocamento x, y).
+fn geometria(tipo: &IMFMediaType) -> (u32, u32, usize, usize, usize, usize) {
+    // SAFETY: leituras simples de atributos do tipo de midia.
     unsafe {
+        let tamanho = tipo.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
+        let (largura_codificada, altura_codificada) =
+            ((tamanho >> 32) as u32, tamanho as u32);
+        let passo = tipo
+            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+            .map(|valor| (valor as i32).unsigned_abs() as usize)
+            .unwrap_or(largura_codificada as usize)
+            .max(largura_codificada as usize);
+
+        let mut abertura = MFVideoArea::default();
         let bytes = std::slice::from_raw_parts_mut(
             (&raw mut abertura).cast::<u8>(),
             size_of::<MFVideoArea>(),
@@ -164,14 +199,94 @@ fn tamanho_visivel(tipo: &IMFMediaType) -> (u32, u32) {
         if tipo
             .GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, bytes, None)
             .is_ok()
+            && abertura.Area.cx > 0
+            && abertura.Area.cy > 0
         {
-            return (abertura.Area.cx as u32, abertura.Area.cy as u32);
+            return (
+                abertura.Area.cx as u32,
+                abertura.Area.cy as u32,
+                passo,
+                altura_codificada as usize,
+                abertura.OffsetX.value.max(0) as usize,
+                abertura.OffsetY.value.max(0) as usize,
+            );
         }
-        let tamanho = tipo.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
-        ((tamanho >> 32) as u32, tamanho as u32)
+        (
+            largura_codificada,
+            altura_codificada,
+            passo,
+            altura_codificada as usize,
+            0,
+            0,
+        )
     }
 }
 
+/// Copia a imagem tirando as bordas: sai NV12 compacto, linha apos linha,
+/// com exatamente `largura * altura * 3 / 2` bytes.
+fn copiar(
+    amostra: &IMFSample,
+    largura: usize,
+    altura: usize,
+    passo: usize,
+    altura_codificada: usize,
+    deslocamento_x: usize,
+    deslocamento_y: usize,
+) -> Result<Vec<u8>> {
+    // SAFETY: o ponteiro vale entre `Lock` e `Unlock`, com `tamanho` bytes.
+    unsafe {
+        let buffer = amostra.ConvertToContiguousBuffer()?;
+        let mut origem = std::ptr::null_mut();
+        let mut tamanho = 0;
+        buffer.Lock(&mut origem, None, Some(&mut tamanho))?;
+        let bruto = std::slice::from_raw_parts(origem, tamanho as usize);
+        let resultado = compactar(
+            bruto,
+            largura,
+            altura,
+            passo,
+            altura_codificada,
+            deslocamento_x,
+            deslocamento_y,
+        );
+        buffer.Unlock()?;
+        resultado
+    }
+}
+
+fn compactar(
+    bruto: &[u8],
+    largura: usize,
+    altura: usize,
+    passo: usize,
+    altura_codificada: usize,
+    deslocamento_x: usize,
+    deslocamento_y: usize,
+) -> Result<Vec<u8>> {
+    let altura_codificada = altura_codificada.max(altura);
+    let necessario = passo * altura_codificada * 3 / 2;
+    if largura == 0 || altura == 0 || passo < largura || bruto.len() < necessario {
+        return Err(Error::from(MF_E_UNEXPECTED));
+    }
+    // Sem bordas: ja esta compacto.
+    if passo == largura && altura_codificada == altura && deslocamento_x == 0 && deslocamento_y == 0
+    {
+        return Ok(bruto[..largura * altura * 3 / 2].to_vec());
+    }
+    let mut dados = Vec::with_capacity(largura * altura * 3 / 2);
+    let inicio_y = deslocamento_y * passo + deslocamento_x;
+    for linha in 0..altura {
+        let comeco = inicio_y + linha * passo;
+        dados.extend_from_slice(&bruto[comeco..comeco + largura]);
+    }
+    // O plano de cor (UV) comeca depois de toda a altura codificada.
+    let inicio_uv = passo * altura_codificada + (deslocamento_y / 2) * passo + deslocamento_x;
+    for linha in 0..altura / 2 {
+        let comeco = inicio_uv + linha * passo;
+        dados.extend_from_slice(&bruto[comeco..comeco + largura]);
+    }
+    Ok(dados)
+}
 fn criar_entrada(dados: &[u8], tempo_us: u64) -> Result<IMFSample> {
     let tamanho = u32::try_from(dados.len()).map_err(|_| Error::from(MF_E_UNEXPECTED))?;
     // SAFETY: o buffer tem `tamanho` bytes e fica travado durante a copia.
@@ -191,15 +306,3 @@ fn criar_entrada(dados: &[u8], tempo_us: u64) -> Result<IMFSample> {
     }
 }
 
-fn copiar(amostra: &IMFSample) -> Result<Vec<u8>> {
-    // SAFETY: o ponteiro vale entre `Lock` e `Unlock`, com `tamanho` bytes.
-    unsafe {
-        let buffer = amostra.ConvertToContiguousBuffer()?;
-        let mut origem = std::ptr::null_mut();
-        let mut tamanho = 0;
-        buffer.Lock(&mut origem, None, Some(&mut tamanho))?;
-        let dados = std::slice::from_raw_parts(origem, tamanho as usize).to_vec();
-        buffer.Unlock()?;
-        Ok(dados)
-    }
-}

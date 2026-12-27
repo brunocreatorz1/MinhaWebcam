@@ -979,6 +979,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "socket2",
+ "windows",
  "windows-sys 0.101.0",
 ]
 

@@ -1,4 +1,5 @@
-//! Recebe o video de um celular autenticado e mostra quanto esta chegando.
+//! Recebe o video de um celular autenticado, decodifica e publica na ponte
+//! para a camera virtual, mostrando quanto esta chegando.
 
 use std::io::{self, Write};
 use std::net::{IpAddr, UdpSocket};
@@ -102,6 +103,7 @@ impl Imagens {
             Ok(imagens) => {
                 if let Some(imagem) = imagens.last() {
                     (self.largura, self.altura) = (imagem.largura, imagem.altura);
+                    crate::ponte::publicar(imagem.largura, imagem.altura, &imagem.dados);
                 }
                 imagens.len() as u64
             }

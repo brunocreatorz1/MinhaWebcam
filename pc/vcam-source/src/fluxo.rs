@@ -11,6 +11,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::core::{Error, GUID, HRESULT, IUnknown, Interface, Ref, Result, implement};
 
+use crate::ponte;
 use crate::quadro::{self, ALTURA, LARGURA};
 
 const QUADROS_POR_SEGUNDO: u32 = 30;
@@ -197,7 +198,10 @@ impl Fluxo {
             if valido {
                 let passo = passo as usize;
                 let destino = std::slice::from_raw_parts_mut(inicio, passo * ALTURA * 3 / 2);
-                quadro::desenhar(destino, passo, numero);
+                // Video do celular se estiver chegando; senao, barras.
+                if !ponte::copiar_atual(destino, passo) {
+                    quadro::desenhar(destino, passo, numero);
+                }
             }
             plana.Unlock2D()?;
             if !valido {

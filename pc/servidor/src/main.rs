@@ -16,6 +16,7 @@ mod controle;
 mod convite;
 mod descoberta;
 mod identidade;
+mod ponte;
 mod porta;
 mod rede;
 #[cfg(test)]
@@ -76,6 +77,7 @@ fn esperar() -> io::Result<()> {
     let pasta = identidade::pasta_padrao()?;
     let identidade = identidade::carregar_ou_criar(&pasta)?;
     let contexto = controle::Contexto::novo(&identidade, &pasta)?;
+    ponte::iniciar();
     let controle = porta::tcp(PORTA_CONTROLE)?;
     let descoberta = porta::udp(PORTA_DESCOBERTA)?;
     let nome = std::env::var("COMPUTERNAME").unwrap_or_default();
