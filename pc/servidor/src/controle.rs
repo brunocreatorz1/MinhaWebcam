@@ -13,6 +13,7 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Value, json};
 
 use crate::aparelhos::Aparelhos;
+use crate::convite::Convite;
 use crate::descoberta::origem_permitida;
 use crate::identidade::{Identidade, impressao_digital};
 
@@ -33,6 +34,7 @@ pub struct Contexto {
     pub impressao: String,
     pub porteiro: Mutex<Porteiro>,
     pub aparelhos: Aparelhos,
+    pub convite: Convite,
 }
 
 impl Contexto {
@@ -42,6 +44,7 @@ impl Contexto {
             impressao: impressao_digital(&identidade.certificado),
             porteiro: Mutex::new(Porteiro::novo()),
             aparelhos: Aparelhos::em(pasta),
+            convite: Convite::default(),
         }))
     }
 
@@ -136,6 +139,34 @@ fn campo_hex(mensagem: &Value, nome: &str) -> Option<Vec<u8>> {
     mensagem[nome].as_str().and_then(de_hex)
 }
 
+/// Salva o aparelho e monta a resposta com a credencial dele.
+fn entregar_credencial(contexto: &Contexto, pedido: &Value) -> io::Result<Value> {
+    let nome = pedido["name"].as_str().unwrap_or_default();
+    let credencial = contexto.aparelhos.registrar(nome).inspect_err(|erro| {
+        println!("Nao consegui salvar o aparelho: {erro}");
+    })?;
+    Ok(json!({
+        "type": "pair",
+        "device": credencial.aparelho,
+        "token": para_hex(&credencial.senha),
+    }))
+}
+
+/// Pareamento pelo QR Code. O celular ja conferiu o certificado pelo QR.
+fn parear_qr(canal: &mut Canal, contexto: &Contexto, pedido: &Value) -> io::Result<bool> {
+    let valido = campo_hex(pedido, "qr")
+        .is_some_and(|codigo| contexto.convite.usar(&codigo, Instant::now()));
+    if !valido {
+        println!("QR Code vencido, ja usado ou invalido.");
+        recusar(canal, json!({"type": "error", "code": "qr"}))?;
+        return Ok(false);
+    }
+    let resposta = entregar_credencial(contexto, pedido)?;
+    enviar(canal, &resposta)?;
+    println!("Aparelho pareado pelo QR Code. Aperte Enter para gerar outro.");
+    Ok(true)
+}
+
 /// Pareamento por PIN. `Ok(true)` se o aparelho provou que sabe o PIN.
 /// Cada conexao tem direito a uma unica tentativa.
 fn parear(canal: &mut Canal, contexto: &Contexto, pedido: &Value) -> io::Result<bool> {
@@ -173,19 +204,9 @@ fn parear(canal: &mut Canal, contexto: &Contexto, pedido: &Value) -> io::Result<
     }
 
     contexto.porteiro().sucesso();
-    let nome = confirmacao["name"].as_str().unwrap_or_default();
-    let credencial = contexto.aparelhos.registrar(nome).inspect_err(|erro| {
-        println!("Nao consegui salvar o aparelho: {erro}");
-    })?;
-    enviar(
-        canal,
-        &json!({
-            "type": "pair",
-            "proof": para_hex(&chave.prova(Lado::Pc)),
-            "device": credencial.aparelho,
-            "token": para_hex(&credencial.senha),
-        }),
-    )?;
+    let mut resposta = entregar_credencial(contexto, &confirmacao)?;
+    resposta["proof"] = json!(para_hex(&chave.prova(Lado::Pc)));
+    enviar(canal, &resposta)?;
     println!("Aparelho pareado. Novo PIN: {}", contexto.porteiro().pin());
     Ok(true)
 }
@@ -218,6 +239,14 @@ fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
                 json!({"type": "hello", "v": 1})
             }
             Some("ping") if apresentado => json!({"type": "pong"}),
+            Some("pair") if apresentado && !autenticado && !mensagem["qr"].is_null() => {
+                if !parear_qr(&mut canal, contexto, &mensagem)? {
+                    return Ok(());
+                }
+                autenticado = true;
+                canal.sock.fim = Instant::now() + SEM_PRAZO;
+                continue;
+            }
             Some("pair") if apresentado && !autenticado => {
                 let antes = contexto.porteiro().pin().to_string();
                 let resultado = parear(&mut canal, contexto, &mensagem);

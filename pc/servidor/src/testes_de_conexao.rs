@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::aparelhos::Credencial;
-use crate::cliente::{Canal, autenticar, conectar, parear};
+use crate::cliente::{Canal, autenticar, conectar, parear, parear_qr};
 use crate::controle::{self, Contexto, enviar, receber};
 use crate::identidade;
 
@@ -177,4 +177,19 @@ fn senha_errada_ou_de_outro_aparelho_e_recusada() {
     assert_eq!(contexto.aparelhos.revogar(&primeiro.aparelho).unwrap(), 1);
     assert!(autenticar(&mut apresentar(endereco), &primeiro).is_err());
     autenticar(&mut apresentar(endereco), &segundo).unwrap();
+}
+
+#[test]
+fn qr_pareia_uma_unica_vez() {
+    let (endereco, impressao, contexto) = ligar_servidor("qr");
+    let codigo = contexto.convite.gerar(std::time::Instant::now());
+
+    let abrir = || {
+        let mut canal = conectar(endereco, Some(&impressao)).unwrap();
+        pedir(&mut canal, json!({"type": "hello", "v": 1}));
+        canal
+    };
+    let credencial = parear_qr(&mut abrir(), &codigo, "teste").unwrap();
+    autenticar(&mut abrir(), &credencial).unwrap();
+    assert!(parear_qr(&mut abrir(), &codigo, "teste").is_err());
 }

@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# Desenha o QR Code.
+qrcode = { version = "0.15", default-features = false }
+# Lista as placas de rede do PC.
+netdev = "0.48"
 # Pareamento por PIN (codigo proprio, na pasta ao lado).
 pareamento = { path = "../pareamento" }
 # TLS 1.3 (criptografia da conexao), sem as versoes antigas do protocolo.

@@ -52,10 +52,13 @@ Cada mensagem tem o campo `type` com o nome. Exemplos: `{"type": "hello", "v": 1
 ### QR Code (recomendado)
 
 ```
-minhawebcam://pair?v=1&host=<ip>&port=<porta>&fp=<sha256-do-certificado>&token=<token>
+minhawebcam://pair?v=1&port=<porta>&fp=<sha256-do-certificado>&token=<token>&host=<ip>
 ```
 
-O celular só continua se o certificado do servidor tiver a impressão digital `fp`. O `token` é aleatório, de uso único e expira.
+O celular só continua se o certificado do servidor tiver a impressão digital `fp`. O `token` é aleatório (32 bytes, em hexadecimal), de uso único e vale 5 minutos. `host` pode aparecer até 3 vezes, e o celular tenta cada endereço.
+
+1. Celular: `{"type": "pair", "qr": "<token>", "name": "..."}`
+2. PC: `{"type": "pair", "device": "...", "token": "..."}`, ou o erro `qr` e encerra
 
 ### PIN de 6 dígitos
 

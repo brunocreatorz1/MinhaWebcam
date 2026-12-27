@@ -57,6 +57,11 @@ impl Porteiro {
         Ok(pin)
     }
 
+    /// Novo PIN a pedido do usuario. Nao desfaz um bloqueio em andamento.
+    pub fn novo_pin(&mut self) {
+        self.pin = gerar_pin();
+    }
+
     /// Pareou: zera a contagem e troca o PIN, que so vale uma vez.
     pub fn sucesso(&mut self) {
         *self = Self::novo();
@@ -90,6 +95,17 @@ mod testes {
                 .is_err()
         );
         assert!(porteiro.tentar(agora + BLOQUEIO).is_ok());
+    }
+
+    #[test]
+    fn pedir_pin_novo_nao_desbloqueia() {
+        let mut porteiro = Porteiro::novo();
+        let agora = Instant::now();
+        for _ in 0..TENTATIVAS {
+            porteiro.tentar(agora).unwrap();
+        }
+        porteiro.novo_pin();
+        assert!(porteiro.tentar(agora).is_err());
     }
 
     #[test]

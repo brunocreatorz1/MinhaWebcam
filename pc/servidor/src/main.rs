@@ -4,6 +4,7 @@
 //! `servidor --procurar` procura servidores, como o celular fara
 //! `servidor --testar`   conecta ao servidor deste PC e confere a seguranca
 //! `servidor --parear N` pareia com o servidor deste PC usando o PIN N
+//! `servidor --qr LINK`    pareia usando o link do QR Code
 //! `servidor --reconectar` entra de novo sem PIN, como o celular pareado
 //! `servidor --aparelhos`  lista os aparelhos pareados
 //! `servidor --revogar X`  remove o aparelho de id X (ou "todos")
@@ -11,20 +12,23 @@
 mod aparelhos;
 mod cliente;
 mod controle;
+mod convite;
 mod descoberta;
 mod identidade;
 mod porta;
+mod rede;
 #[cfg(test)]
 mod testes_de_conexao;
 
 use std::collections::BTreeSet;
 use std::io;
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use aparelhos::Aparelhos;
+use convite::Link;
 use descoberta::{PERGUNTA, PORTA_CONTROLE, PORTA_DESCOBERTA};
 use serde_json::{Value, json};
 
@@ -67,10 +71,21 @@ fn esperar() -> io::Result<()> {
     let nome = std::env::var("COMPUTERNAME").unwrap_or_default();
 
     println!("Impressao digital deste PC: {}", contexto.impressao);
-    println!("PIN de pareamento: {}", contexto.porteiro().pin());
+    mostrar_convite(&contexto);
     println!("Aguardando conexao (TCP {PORTA_CONTROLE}, UDP {PORTA_DESCOBERTA}). Ctrl+C encerra.");
 
     std::thread::spawn(move || descoberta::servir(&descoberta, &nome));
+    let para_o_teclado = contexto.clone();
+    std::thread::spawn(move || {
+        // Cada Enter gera um convite novo. Sem teclado, o laco termina.
+        for linha in io::stdin().lines() {
+            if linha.is_err() {
+                break;
+            }
+            para_o_teclado.porteiro().novo_pin();
+            mostrar_convite(&para_o_teclado);
+        }
+    });
     controle::servir(&controle, contexto);
     Ok(())
 }
@@ -109,8 +124,24 @@ fn arquivo_do_celular_de_teste() -> io::Result<PathBuf> {
     Ok(identidade::pasta_padrao()?.join("celular-teste.json"))
 }
 
+fn guardar_no_celular_de_teste(
+    impressao: &str,
+    credencial: &aparelhos::Credencial,
+) -> io::Result<()> {
+    let dados = json!({
+        "fp": impressao,
+        "device": credencial.aparelho,
+        "token": pareamento::para_hex(&credencial.senha),
+    });
+    std::fs::write(arquivo_do_celular_de_teste()?, dados.to_string())
+}
+
 fn apresentar(impressao: Option<&str>) -> io::Result<cliente::Canal> {
-    let mut canal = cliente::conectar(([127, 0, 0, 1], PORTA_CONTROLE).into(), impressao)?;
+    apresentar_em(([127, 0, 0, 1], PORTA_CONTROLE).into(), impressao)
+}
+
+fn apresentar_em(endereco: SocketAddr, impressao: Option<&str>) -> io::Result<cliente::Canal> {
+    let mut canal = cliente::conectar(endereco, impressao)?;
     controle::enviar(&mut canal, &json!({"type": "hello", "v": 1}))?;
     controle::receber(&mut canal)?;
     Ok(canal)
@@ -128,14 +159,54 @@ fn parear(pin: &str) -> io::Result<()> {
         .and_then(|lista| lista.first())
         .map(|certificado| identidade::impressao_digital(certificado))
         .unwrap_or_default();
-    let dados = json!({
-        "fp": impressao,
-        "device": credencial.aparelho,
-        "token": pareamento::para_hex(&credencial.senha),
-    });
-    std::fs::write(arquivo_do_celular_de_teste()?, dados.to_string())?;
+    guardar_no_celular_de_teste(&impressao, &credencial)?;
     println!("OK: pareado com o PIN.");
     Ok(())
+}
+
+/// Faz o que o celular fara depois de ler o QR Code.
+fn parear_por_qr(texto: &str) -> io::Result<()> {
+    let link = Link::ler(texto).ok_or_else(|| io::Error::other("link do QR Code invalido"))?;
+    let mut ultimo_erro = io::Error::other("nenhum endereco respondeu");
+    for ip in &link.enderecos {
+        match apresentar_em((*ip, link.porta).into(), Some(&link.impressao)) {
+            Ok(mut canal) => {
+                let credencial = cliente::parear_qr(&mut canal, &link.codigo, "Celular-de-teste")?;
+                guardar_no_celular_de_teste(&link.impressao, &credencial)?;
+                println!("OK: pareado pelo QR Code em {ip}.");
+                return Ok(());
+            }
+            Err(erro) => ultimo_erro = erro,
+        }
+    }
+    Err(ultimo_erro)
+}
+
+/// Gera um convite novo e mostra o QR Code e o PIN.
+fn mostrar_convite(contexto: &controle::Contexto) {
+    let enderecos = rede::enderecos_locais();
+    if enderecos.is_empty() {
+        println!("Sem rede local: conecte o PC ao roteador para usar o QR Code.");
+    } else {
+        let link = Link {
+            enderecos,
+            porta: PORTA_CONTROLE,
+            impressao: contexto.impressao.clone(),
+            codigo: contexto.convite.gerar(Instant::now()),
+        };
+        if let Some(desenho) = link.desenho() {
+            println!("\n{desenho}\n");
+        }
+        println!(
+            "Link do QR Code (vale 5 minutos, uma unica vez):\n{}\n",
+            link.texto()
+        );
+        for ip in &link.enderecos {
+            println!("IP deste PC na rede: {ip}");
+        }
+    }
+    println!("PIN de pareamento: {}", contexto.porteiro().pin());
+    println!("Aperte Enter para gerar um novo QR Code e um novo PIN.");
 }
 
 fn reconectar() -> io::Result<()> {
@@ -184,11 +255,12 @@ fn main() -> ExitCode {
         Some("--testar") => testar(),
         Some("--parear") => parear(&argumentos.next().unwrap_or_default()),
         Some("--reconectar") => reconectar(),
+        Some("--qr") => parear_por_qr(&argumentos.next().unwrap_or_default()),
         Some("--aparelhos") => listar_aparelhos(),
         Some("--revogar") => revogar(&argumentos.next().unwrap_or_default()),
         Some(_) => {
             println!(
-                "Uso: servidor [--procurar | --testar | --parear PIN | --reconectar | --aparelhos | --revogar ID]"
+                "Uso: servidor [--procurar | --testar | --parear PIN | --qr LINK | --reconectar | --aparelhos | --revogar ID]"
             );
             return ExitCode::FAILURE;
         }

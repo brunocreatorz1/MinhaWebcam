@@ -153,6 +153,26 @@ pub fn parear(canal: &mut Canal, pin: &str, nome: &str) -> io::Result<Credencial
     }
 }
 
+/// Pareia usando o codigo lido no QR. A conexao precisa ter conferido a
+/// impressao digital que veio no mesmo QR.
+pub fn parear_qr(canal: &mut Canal, codigo: &[u8], nome: &str) -> io::Result<Credencial> {
+    enviar(
+        canal,
+        &json!({"type": "pair", "qr": para_hex(codigo), "name": nome}),
+    )?;
+    let resposta = receber(canal)?;
+    match (
+        resposta["device"].as_str(),
+        resposta["token"].as_str().and_then(de_hex),
+    ) {
+        (Some(aparelho), Some(senha)) => Ok(Credencial {
+            aparelho: aparelho.to_string(),
+            senha,
+        }),
+        _ => Err(io::Error::other("QR Code vencido ou ja usado")),
+    }
+}
+
 /// Entra com a credencial salva, sem PIN. So envie em uma conexao que ja
 /// conferiu a impressao digital do PC.
 pub fn autenticar(canal: &mut Canal, credencial: &Credencial) -> io::Result<()> {
