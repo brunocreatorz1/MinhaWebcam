@@ -103,3 +103,21 @@ fn lixo_nao_derruba() {
         assert!(receptor.receber(&vec![1; tamanho]).is_none());
     }
 }
+
+/// Mesmo resultado esperado pelo teste do app (`PacotesDeVideoTest.kt`).
+/// Se um dos lados mudar o formato ou a cifra, um dos testes falha.
+#[test]
+fn igual_ao_app_android() {
+    let (mut emissor, _) = par();
+    let dados: Vec<u8> = (0..2500u32).map(|i| i as u8).collect();
+    let mut tudo = emissor.pacotes(&dados, true, 123_456).unwrap();
+    // O segundo quadro confere os contadores de quadro e de sequencia.
+    tudo.extend(emissor.pacotes(b"oi", false, 156_789).unwrap());
+    let resumo = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &tudo.concat());
+    let hex: String = resumo.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(tudo.len(), 4);
+    assert_eq!(
+        hex,
+        "7c455a8058a4d49d8b1d033455918bbde20a667520d863e57e6c4ff6add9b57d"
+    );
+}
