@@ -18,4 +18,5 @@
     <string name="sem_resposta">O PC não respondeu. Confira se o programa está aberto e no mesmo Wi-Fi.</string>
     <string name="nao_reconhecido">O PC não reconhece mais este celular. Escaneie o QR Code de novo.</string>
     <string name="leitor_falhou">Não foi possível abrir o leitor. Verifique a internet e tente de novo.</string>
+    <string name="codificando">Codificando: %1$d fps • %2$d kbps</string>
 </resources>

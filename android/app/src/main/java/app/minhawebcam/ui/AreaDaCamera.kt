@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -118,7 +120,14 @@ private fun ConteudoDaCamera() {
 private fun ImagemDaCamera() {
     val contexto = LocalContext.current
     var falha by remember { mutableStateOf(false) }
-    val camera = remember { CameraDeVisualizacao(contexto) { falha = it } }
+    var medida by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    val camera = remember {
+        CameraDeVisualizacao(
+            contexto,
+            aoFalhar = { falha = it },
+            aoMedir = { fps, kbps -> medida = fps to kbps },
+        )
+    }
     DisposableEffect(camera) { onDispose { camera.encerrar() } }
 
     AndroidView(
@@ -150,6 +159,18 @@ private fun ImagemDaCamera() {
             }
         },
     )
+    medida?.let { (fps, kbps) ->
+        Text(
+            text = stringResource(R.string.codificando, fps, kbps),
+            color = Color.White,
+            modifier = Modifier
+                .fillMaxSize()
+                .wrapContentSize(Alignment.BottomCenter)
+                .padding(8.dp)
+                .background(Color.Black.copy(alpha = 0.6f))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
     if (falha) {
         Text(
             text = stringResource(R.string.camera_indisponivel),

@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.media.MediaCodec
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -27,8 +28,13 @@ private const val ESPERA_PARA_TENTAR_DE_NOVO = 2000L
  * `abrir` ou `fechar` a "geracao" muda, e respostas atrasadas sao descartadas.
  *
  * @param aoFalhar recebe `true` quando a camera falha e `false` quando volta.
+ * @param aoMedir recebe fps e kbps do codificador de video.
  */
-class CameraDeVisualizacao(context: Context, private val aoFalhar: (Boolean) -> Unit) {
+class CameraDeVisualizacao(
+    context: Context,
+    private val aoFalhar: (Boolean) -> Unit,
+    private val aoMedir: (Int, Int) -> Unit,
+) {
     private val gerente = context.getSystemService(CameraManager::class.java)
     private val thread = HandlerThread("camera").apply { start() }
     private val fila = Handler(thread.looper)
@@ -36,6 +42,7 @@ class CameraDeVisualizacao(context: Context, private val aoFalhar: (Boolean) -> 
 
     private var superficie: Surface? = null
     private var dispositivo: CameraDevice? = null
+    private var codificador: CodificadorH264? = null
     private var geracao = 0
 
     private fun idDaCamera(): String? {
@@ -63,11 +70,30 @@ class CameraDeVisualizacao(context: Context, private val aoFalhar: (Boolean) -> 
         }
     }
 
+    /** 1280x720 se a camera oferecer; senao o mesmo tamanho da previa. */
+    private fun tamanhoDoVideo(): Size {
+        val desejado = Size(1280, 720)
+        val id = idDaCamera() ?: return tamanhoIdeal()
+        val oferecidos = gerente.getCameraCharacteristics(id)
+            .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(MediaCodec::class.java)
+        return if (oferecidos?.contains(desejado) == true) desejado else tamanhoIdeal()
+    }
+
+    /** Sem codificador o app continua funcionando, so com a previa. */
+    private fun criarCodificador(): CodificadorH264? = try {
+        CodificadorH264(tamanhoDoVideo(), aoMedir)
+    } catch (e: Exception) {
+        Log.w(ETIQUETA, "Nao foi possivel criar o codificador", e)
+        null
+    }
+
     @Synchronized
     fun abrir(nova: Surface) {
         if (nova == superficie) return
         fechar()
         superficie = nova
+        codificador = criarCodificador()
         conectar()
     }
 
@@ -78,6 +104,9 @@ class CameraDeVisualizacao(context: Context, private val aoFalhar: (Boolean) -> 
         // Fechar o dispositivo tambem encerra a sessao de imagem.
         dispositivo?.close()
         dispositivo = null
+        // So depois de fechar a camera, que desenha na entrada dele.
+        codificador?.parar()
+        codificador = null
     }
 
     fun encerrar() {
@@ -119,19 +148,24 @@ class CameraDeVisualizacao(context: Context, private val aoFalhar: (Boolean) -> 
         }
         dispositivo = camera
         try {
-            val pedido = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-                .apply { addTarget(destino) }
+            // A camera desenha na tela e, ao mesmo tempo, no codificador.
+            val destinos = listOfNotNull(destino, codificador?.entrada)
+            val pedido = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+                .apply { destinos.forEach { addTarget(it) } }
             camera.createCaptureSession(
                 SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
-                    listOf(OutputConfiguration(destino)),
+                    destinos.map { OutputConfiguration(it) },
                     executor,
                     object : CameraCaptureSession.StateCallback() {
                         override fun onConfigured(session: CameraCaptureSession) =
                             repetir(session, pedido.build(), camera, minha)
 
-                        override fun onConfigureFailed(session: CameraCaptureSession) =
+                        override fun onConfigureFailed(session: CameraCaptureSession) {
+                            // Se as duas saidas nao couberem, fica so a previa.
+                            desistirDoCodificador(minha)
                             falhou(camera, minha)
+                        }
                     },
                 ),
             )
@@ -139,6 +173,13 @@ class CameraDeVisualizacao(context: Context, private val aoFalhar: (Boolean) -> 
             Log.w(ETIQUETA, "Nao foi possivel iniciar a imagem", e)
             falhou(camera, minha)
         }
+    }
+
+    @Synchronized
+    private fun desistirDoCodificador(minha: Int) {
+        if (minha != geracao) return
+        codificador?.parar()
+        codificador = null
     }
 
     @Synchronized
