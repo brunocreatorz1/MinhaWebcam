@@ -31,6 +31,13 @@ impl Convite {
         codigo
     }
 
+    /// Existe um codigo ainda dentro da validade?
+    pub fn valido(&self, agora: Instant) -> bool {
+        self.trancar()
+            .as_ref()
+            .is_some_and(|(_, fim)| agora < *fim)
+    }
+
     /// `true` uma unica vez, para o codigo certo e dentro da validade.
     pub fn usar(&self, informado: &[u8], agora: Instant) -> bool {
         let mut atual = self.trancar();

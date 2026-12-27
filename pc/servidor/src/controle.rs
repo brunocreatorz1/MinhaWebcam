@@ -4,6 +4,7 @@ use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,10 @@ pub struct Contexto {
     pub porteiro: Mutex<Porteiro>,
     pub aparelhos: Aparelhos,
     pub convite: Convite,
+    /// Avisa a tela para gerar e mostrar um QR Code novo.
+    aviso: Mutex<Option<Sender<()>>>,
+    /// Quantos aparelhos autenticados estao conectados agora.
+    autenticados: AtomicUsize,
 }
 
 impl Contexto {
@@ -46,11 +51,29 @@ impl Contexto {
             porteiro: Mutex::new(Porteiro::novo()),
             aparelhos: Aparelhos::em(pasta),
             convite: Convite::default(),
+            aviso: Mutex::new(None),
+            autenticados: AtomicUsize::new(0),
         }))
     }
 
     pub fn porteiro(&self) -> MutexGuard<'_, Porteiro> {
         self.porteiro.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Liga o aviso que pede um QR Code novo na tela.
+    pub fn definir_aviso(&self, aviso: Sender<()>) {
+        *self.aviso.lock().unwrap_or_else(|e| e.into_inner()) = Some(aviso);
+    }
+
+    /// Pede um QR Code novo (o anterior ja nao vale).
+    pub fn pedir_novo_convite(&self) {
+        if let Some(aviso) = &*self.aviso.lock().unwrap_or_else(|e| e.into_inner()) {
+            let _ = aviso.send(());
+        }
+    }
+
+    pub fn autenticados(&self) -> usize {
+        self.autenticados.load(Ordering::SeqCst)
     }
 }
 
@@ -158,13 +181,16 @@ fn parear_qr(canal: &mut Canal, contexto: &Contexto, pedido: &Value) -> io::Resu
     let valido = campo_hex(pedido, "qr")
         .is_some_and(|codigo| contexto.convite.usar(&codigo, Instant::now()));
     if !valido {
-        println!("QR Code vencido, ja usado ou invalido.");
+        println!("QR Code vencido, ja usado ou invalido. Gerando um novo.");
         recusar(canal, json!({"type": "error", "code": "qr"}))?;
+        contexto.pedir_novo_convite();
         return Ok(false);
     }
     let resposta = entregar_credencial(contexto, pedido)?;
     enviar(canal, &resposta)?;
-    println!("Aparelho pareado pelo QR Code. Aperte Enter para gerar outro.");
+    // O codigo ja foi consumido em `usar`: o QR da tela expirou na hora.
+    // Um novo so aparece quando este aparelho desconectar.
+    println!("Aparelho pareado pelo QR Code. O QR usado expirou.");
     Ok(true)
 }
 
@@ -221,8 +247,24 @@ fn autenticar(contexto: &Contexto, pedido: &Value) -> io::Result<bool> {
     contexto.aparelhos.confere(aparelho, &senha)
 }
 
-/// Conversa com um aparelho. Qualquer coisa fora do protocolo encerra.
+/// Conversa com um aparelho. Ao desconectar um aparelho autenticado,
+/// pede um QR Code novo para o proximo pareamento.
 fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
+    let mut autenticado = false;
+    let resultado = atender_interno(tcp, contexto, &mut autenticado);
+    if autenticado {
+        contexto.autenticados.fetch_sub(1, Ordering::SeqCst);
+        println!("Aparelho desconectou. Gerando um QR Code novo.");
+        contexto.pedir_novo_convite();
+    }
+    resultado
+}
+
+fn atender_interno(
+    tcp: TcpStream,
+    contexto: &Contexto,
+    autenticado: &mut bool,
+) -> io::Result<()> {
     let conexao = ServerConnection::new(contexto.configuracao.clone()).map_err(io::Error::other)?;
     let tcp = ComPrazo {
         tcp,
@@ -230,7 +272,6 @@ fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
     };
     let mut canal = StreamOwned::new(conexao, tcp);
     let mut apresentado = false;
-    let mut autenticado = false;
     // Ao sair desta funcao, a recepcao do video para junto.
     let mut recepcao = None;
 
@@ -242,15 +283,16 @@ fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
                 json!({"type": "hello", "v": 1})
             }
             Some("ping") if apresentado => json!({"type": "pong"}),
-            Some("pair") if apresentado && !autenticado && !mensagem["qr"].is_null() => {
+            Some("pair") if apresentado && !*autenticado && !mensagem["qr"].is_null() => {
                 if !parear_qr(&mut canal, contexto, &mensagem)? {
                     return Ok(());
                 }
-                autenticado = true;
+                *autenticado = true;
+                contexto.autenticados.fetch_add(1, Ordering::SeqCst);
                 canal.sock.fim = Instant::now() + SEM_PRAZO;
                 continue;
             }
-            Some("pair") if apresentado && !autenticado => {
+            Some("pair") if apresentado && !*autenticado => {
                 let antes = contexto.porteiro().pin().to_string();
                 let resultado = parear(&mut canal, contexto, &mensagem);
                 // O PIN mudar sem pareamento significa bloqueio, mesmo que o
@@ -262,20 +304,22 @@ fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
                 if !resultado? {
                     return Ok(());
                 }
-                autenticado = true;
+                *autenticado = true;
+                contexto.autenticados.fetch_add(1, Ordering::SeqCst);
                 canal.sock.fim = Instant::now() + SEM_PRAZO;
                 continue;
             }
-            Some("auth") if apresentado && !autenticado => {
+            Some("auth") if apresentado && !*autenticado => {
                 if !autenticar(contexto, &mensagem)? {
                     println!("Aparelho nao reconhecido.");
                     return recusar(&mut canal, json!({"type": "error", "code": "auth"}));
                 }
-                autenticado = true;
+                *autenticado = true;
+                contexto.autenticados.fetch_add(1, Ordering::SeqCst);
                 canal.sock.fim = Instant::now() + SEM_PRAZO;
                 json!({"type": "auth", "ok": true})
             }
-            Some("capabilities") if autenticado && recepcao.is_none() => {
+            Some("capabilities") if *autenticado && recepcao.is_none() => {
                 let celular = canal.sock.tcp.peer_addr()?.ip();
                 let (nova, inicio) = video::iniciar(celular)?;
                 recepcao = Some(nova);

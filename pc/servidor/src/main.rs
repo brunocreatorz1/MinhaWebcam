@@ -10,6 +10,7 @@
 //! `servidor --revogar X`  remove o aparelho de id X (ou "todos")
 
 mod anuncio;
+mod camera_virtual;
 mod aparelhos;
 mod cliente;
 mod controle;
@@ -78,6 +79,9 @@ fn esperar() -> io::Result<()> {
     let identidade = identidade::carregar_ou_criar(&pasta)?;
     let contexto = controle::Contexto::novo(&identidade, &pasta)?;
     ponte::iniciar();
+    // Um executavel so: o servidor cria a propria camera virtual.
+    // O valor precisa continuar vivo; com `let _` a camera cairia na hora.
+    let _camera = camera_virtual::iniciar();
     let controle = porta::tcp(PORTA_CONTROLE)?;
     let descoberta = porta::udp(PORTA_DESCOBERTA)?;
     let nome = std::env::var("COMPUTERNAME").unwrap_or_default();
@@ -91,6 +95,29 @@ fn esperar() -> io::Result<()> {
         println!("Anuncio mDNS desligado: {erro}");
     }
     std::thread::spawn(move || descoberta::servir(&descoberta, &nome));
+
+    // QR Code novo sem apertar Enter: quando um aparelho autenticado
+    // desconecta, quando leem um QR vencido/usado, ou quando o QR expira
+    // sem ninguem conectado. Enter continua gerando um novo na hora.
+    let (aviso, pedidos) = std::sync::mpsc::channel::<()>();
+    contexto.definir_aviso(aviso);
+    let para_os_pedidos = contexto.clone();
+    std::thread::spawn(move || {
+        while pedidos.recv().is_ok() {
+            // Junta pedidos repetidos num so QR novo.
+            while pedidos.try_recv().is_ok() {}
+            para_os_pedidos.porteiro().novo_pin();
+            mostrar_convite(&para_os_pedidos);
+        }
+    });
+    let para_vigiar = contexto.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(15));
+        if para_vigiar.autenticados() == 0 && !para_vigiar.convite.valido(Instant::now()) {
+            para_vigiar.pedir_novo_convite();
+        }
+    });
+
     let para_o_teclado = contexto.clone();
     std::thread::spawn(move || {
         // Cada Enter gera um convite novo. Sem teclado, o laco termina.
@@ -98,8 +125,7 @@ fn esperar() -> io::Result<()> {
             if linha.is_err() {
                 break;
             }
-            para_o_teclado.porteiro().novo_pin();
-            mostrar_convite(&para_o_teclado);
+            para_o_teclado.pedir_novo_convite();
         }
     });
     controle::servir(&controle, contexto);
