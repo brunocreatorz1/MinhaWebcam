@@ -46,6 +46,11 @@ pub struct Decodificador {
     altura_codificada: usize,
     deslocamento_x: usize,
     deslocamento_y: usize,
+    /// Buffer de saida reaproveitado a cada quadro, sem realocar.
+    /// A amostra em si e nova a cada quadro: o decodificador recusa
+    /// amostra reaproveitada (CopyDecodedFrame failed).
+    saida: Option<IMFMediaBuffer>,
+    saida_capacidade: u32,
     _ambiente: Ambiente,
 }
 
@@ -73,6 +78,8 @@ impl Decodificador {
                 altura_codificada: 0,
                 deslocamento_x: 0,
                 deslocamento_y: 0,
+                saida: None,
+                saida_capacidade: 0,
                 _ambiente: ambiente,
             };
             decodificador.escolher_saida()?;
@@ -129,13 +136,32 @@ impl Decodificador {
         Ok(())
     }
 
+    /// Monta a amostra de saida reaproveitando o buffer, do tamanho que
+    /// o decodificador pede. So realoca se o tamanho necessario crescer.
+    fn preparar_saida(&mut self) -> Result<IMFSample> {
+        // SAFETY: consulta simples ao decodificador desta thread.
+        let necessario = unsafe { self.transformacao.GetOutputStreamInfo(0)?.cbSize };
+        if self.saida.is_none() || self.saida_capacidade < necessario {
+            // SAFETY: objeto novo, usado so nesta thread.
+            self.saida = Some(unsafe { MFCreateMemoryBuffer(necessario)? });
+            self.saida_capacidade = necessario;
+        }
+        let buffer = self.saida.clone().unwrap();
+        // SAFETY: zera o comprimento para o decodificador encher de novo.
+        unsafe {
+            buffer.SetCurrentLength(0)?;
+            let amostra = MFCreateSample()?;
+            amostra.AddBuffer(&buffer)?;
+            Ok(amostra)
+        }
+    }
+
     fn retirar(&mut self, imagens: &mut Vec<Imagem>) -> Result<()> {
         loop {
+            let amostra = self.preparar_saida()?;
             // SAFETY: a estrutura de saida e devolvida e liberada abaixo.
+            // O buffer dentro da amostra e reaproveitado no proximo quadro.
             unsafe {
-                let informacao = self.transformacao.GetOutputStreamInfo(0)?;
-                let amostra = MFCreateSample()?;
-                amostra.AddBuffer(&MFCreateMemoryBuffer(informacao.cbSize)?)?;
                 let mut saida = [MFT_OUTPUT_DATA_BUFFER {
                     dwStreamID: 0,
                     pSample: ManuallyDrop::new(Some(amostra)),
@@ -169,6 +195,9 @@ impl Decodificador {
                     // O tamanho do video ficou conhecido (ou mudou).
                     Err(erro) if erro.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                         self.escolher_saida()?;
+                        // O tamanho novo pode pedir outra amostra de saida.
+                        self.saida = None;
+                        self.saida_capacidade = 0;
                     }
                     Err(erro) => return Err(erro),
                 }
@@ -235,7 +264,8 @@ fn copiar(
 ) -> Result<Vec<u8>> {
     // SAFETY: o ponteiro vale entre `Lock` e `Unlock`, com `tamanho` bytes.
     unsafe {
-        let buffer = amostra.ConvertToContiguousBuffer()?;
+        // A amostra tem um unico buffer, criado por nos: sem copia extra.
+        let buffer = amostra.GetBufferByIndex(0)?;
         let mut origem = std::ptr::null_mut();
         let mut tamanho = 0;
         buffer.Lock(&mut origem, None, Some(&mut tamanho))?;
