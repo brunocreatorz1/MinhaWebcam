@@ -44,6 +44,8 @@ pub fn responder(pacote: &[u8], origem: IpAddr, nome: &str) -> Option<String> {
 pub fn servir(socket: &UdpSocket, nome: &str) -> io::Result<()> {
     // Um byte a mais que a pergunta: pacote maior nunca sera igual a ela.
     let mut buffer = [0u8; 64];
+    // O celular pergunta a cada poucos segundos: avisamos uma vez por aparelho.
+    let mut vistos = std::collections::HashSet::new();
     loop {
         let (tamanho, origem): (usize, SocketAddr) = match socket.recv_from(&mut buffer) {
             Ok(recebido) => recebido,
@@ -56,8 +58,10 @@ pub fn servir(socket: &UdpSocket, nome: &str) -> io::Result<()> {
         };
         if let Some(resposta) = responder(&buffer[..tamanho], origem.ip(), nome)
             && socket.send_to(resposta.as_bytes(), origem).is_ok()
+            && vistos.len() < 64
+            && vistos.insert(origem.ip())
         {
-            println!("Respondi a {}", origem.ip());
+            println!("Celular ou cliente procurando: {}", origem.ip());
         }
     }
 }

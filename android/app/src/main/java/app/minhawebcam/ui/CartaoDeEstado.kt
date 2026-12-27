@@ -1,6 +1,18 @@
 package app.minhawebcam.ui
 
 import android.Manifest
+import android.content.Context
+import android.util.Log
+import android.widget.Toast
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.collectAsState
+import app.minhawebcam.rede.Cofre
+import app.minhawebcam.rede.Conector
+import app.minhawebcam.rede.Estado
+import app.minhawebcam.rede.Motivo
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
@@ -49,7 +61,7 @@ private const val ESQUECER_DEPOIS_DE = 10_000L
 /** A partir do Android 17 o app precisa pedir para usar a rede local. */
 private const val ANDROID_17 = 37
 
-/** Cartao de baixo: mostra se ha computadores por perto. */
+/** Cartao de baixo: acha o PC, pareia pelo QR Code e mostra a conexao. */
 @Composable
 fun CartaoDeEstado() {
     val contexto = LocalContext.current
@@ -63,25 +75,24 @@ fun CartaoDeEstado() {
     ) { permitido = it }
     val computadores = if (permitido) buscaContinua() else emptyList()
 
+    val conector = remember { Conector(Cofre(contexto.applicationContext)) }
+    val estado by conector.estado.collectAsState()
+    conector.encontrados = computadores.map { it.ip }
+    val ciclo = (LocalActivity.current as? ComponentActivity)?.lifecycle
+    if (permitido && ciclo != null) {
+        LaunchedEffect(ciclo, conector) {
+            // So conecta com o app visivel.
+            ciclo.repeatOnLifecycle(Lifecycle.State.STARTED) { conector.manter() }
+        }
+    }
+
     Card(Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // Verde quando ha um PC por perto, amarelo enquanto procura.
-                val cor = if (computadores.isEmpty()) Color(0xFFFFC107) else Color(0xFF4CAF50)
-                Box(
-                    Modifier
-                        .size(10.dp)
-                        .background(cor, CircleShape),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.aguardando),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            }
+            val atual = estado
+            Titulo(atual)
 
             if (!permitido) {
                 Text(stringResource(R.string.sem_permissao_rede))
@@ -91,34 +102,82 @@ fun CartaoDeEstado() {
                 ) {
                     Text(stringResource(R.string.permitir_rede))
                 }
-            } else if (computadores.isEmpty()) {
-                Text(stringResource(R.string.procurando))
-                Text(
-                    text = stringResource(R.string.checklist),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Text(stringResource(R.string.encontrados))
-                for (computador in computadores) {
-                    Text(
-                        text = "${computador.nome}  •  ${computador.ip}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+            } else if (atual is Estado.Conectado) {
+                Text(stringResource(R.string.detalhe_conectado, atual.ip, atual.atrasoMs))
+                OutlinedButton(
+                    onClick = { conector.esquecer() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.esquecer_pc))
                 }
-            }
-
-            // Desligado ate a leitura do QR Code existir.
-            Button(
-                onClick = {},
-                enabled = false,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.escanear_qr))
+            } else {
+                if (atual is Estado.Falha) {
+                    Text(stringResource(mensagem(atual.motivo)))
+                }
+                if (computadores.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.checklist),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    for (computador in computadores) {
+                        Text(
+                            text = "${computador.nome}  •  ${computador.ip}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Button(
+                    onClick = { lerQrCode(contexto, conector::lerQr) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.escanear_qr))
+                }
             }
         }
     }
+}
+
+@Composable
+private fun Titulo(estado: Estado) {
+    val (cor, texto) = when (estado) {
+        is Estado.Conectado -> Color(0xFF4CAF50) to R.string.conectado
+        Estado.Conectando -> Color(0xFF8AB4F8) to R.string.conectando
+        else -> Color(0xFFFFC107) to R.string.aguardando
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(10.dp)
+                .background(cor, CircleShape),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(text = stringResource(texto), style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+private fun mensagem(motivo: Motivo) = when (motivo) {
+    Motivo.QR_INVALIDO -> R.string.qr_invalido
+    Motivo.QR_VENCIDO -> R.string.qr_vencido
+    Motivo.SEM_RESPOSTA -> R.string.sem_resposta
+    Motivo.NAO_RECONHECIDO -> R.string.nao_reconhecido
+}
+
+/** Abre o leitor do Google, que nao exige permissao de camera. */
+private fun lerQrCode(contexto: Context, aoLer: (String) -> Unit) {
+    val opcoes = GmsBarcodeScannerOptions.Builder()
+        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+        .enableAutoZoom()
+        .build()
+    GmsBarcodeScanning.getClient(contexto, opcoes)
+        .startScan()
+        .addOnSuccessListener { codigo -> codigo.rawValue?.let(aoLer) }
+        .addOnFailureListener { erro ->
+            Log.w("MinhaWebcam", "Leitor de QR Code falhou", erro)
+            Toast.makeText(contexto, R.string.leitor_falhou, Toast.LENGTH_LONG).show()
+        }
 }
 
 /** Procura de tempos em tempos, somente com o app visivel. */
