@@ -193,3 +193,20 @@ fn qr_pareia_uma_unica_vez() {
     autenticar(&mut abrir(), &credencial).unwrap();
     assert!(parear_qr(&mut abrir(), &codigo, "teste").is_err());
 }
+
+#[test]
+fn video_so_depois_de_autenticar() {
+    let (endereco, _, contexto) = ligar_servidor("video");
+
+    let mut intruso = apresentar(endereco);
+    let resposta = pedir(&mut intruso, json!({"type": "capabilities"}));
+    assert_eq!(resposta["type"], "error");
+
+    let credencial = parear_novo(endereco, &contexto);
+    let mut canal = apresentar(endereco);
+    autenticar(&mut canal, &credencial).unwrap();
+    let resposta = pedir(&mut canal, json!({"type": "capabilities"}));
+    assert_eq!(resposta["type"], "start_stream");
+    assert!(resposta["port"].as_u64().unwrap() > 0);
+    assert_eq!(resposta["key"].as_str().unwrap().len(), 64);
+}

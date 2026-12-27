@@ -16,6 +16,7 @@ use crate::aparelhos::Aparelhos;
 use crate::convite::Convite;
 use crate::descoberta::origem_permitida;
 use crate::identidade::{Identidade, impressao_digital};
+use crate::video;
 
 pub const TAMANHO_MAXIMO: usize = 65_536;
 /// Sem sinal de vida por este tempo, a conexao e encerrada.
@@ -230,6 +231,8 @@ fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
     let mut canal = StreamOwned::new(conexao, tcp);
     let mut apresentado = false;
     let mut autenticado = false;
+    // Ao sair desta funcao, a recepcao do video para junto.
+    let mut recepcao = None;
 
     loop {
         let mensagem = receber(&mut canal)?;
@@ -271,6 +274,12 @@ fn atender(tcp: TcpStream, contexto: &Contexto) -> io::Result<()> {
                 autenticado = true;
                 canal.sock.fim = Instant::now() + SEM_PRAZO;
                 json!({"type": "auth", "ok": true})
+            }
+            Some("capabilities") if autenticado && recepcao.is_none() => {
+                let celular = canal.sock.tcp.peer_addr()?.ip();
+                let (nova, inicio) = video::iniciar(celular)?;
+                recepcao = Some(nova);
+                inicio
             }
             _ => return recusar(&mut canal, json!({"type": "error", "code": "protocolo"})),
         };

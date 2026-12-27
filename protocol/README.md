@@ -45,6 +45,8 @@ Cada mensagem tem o campo `type` com o nome. Exemplos: `{"type": "hello", "v": 1
 | `ping` / `pong` | ambos | Sinal de vida |
 | `error` | ambos | Código e descrição do erro |
 
+Depois de autenticado, o celular envia `{"type": "capabilities"}` e o PC responde `start_stream`, com os campos `codec`, `width`, `height`, `fps`, `bitrate`, `port` (UDP), `session` (inteiro de 32 bits) e `key` (32 bytes em hexadecimal).
+
 `ping` é enviado a cada 1 s. Após 3 s sem resposta, a conexão é encerrada e o PC volta a aguardar.
 
 ## 4. Pareamento
